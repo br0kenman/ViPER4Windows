@@ -1,31 +1,33 @@
 cmake_minimum_required(VERSION 3.16)
 project(ViPERDSP LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+file(GLOB VIPERDSP_EEL_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/viper/effects/eel/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/viper/effects/eel/numericSys/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/viper/effects/eel/numericSys/HPFloat/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/viper/effects/eel/numericSys/FilterDesign/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/viper/effects/eel/numericSys/libsamplerate/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/viper/effects/eel/numericSys/SolveLinearSystem/*.c"
+)
+
 set(VIPERDSP_SOURCES
-    # FFT
+    # FFT (pffft used for UI Visualizer metering only)
     viper/utils/pffft.c
 
     # Engine
     viper/ViPER.cpp
 
     # EEL VM
-    viper/effects/eel/cpthread.c
-    viper/effects/eel/fft.c
-    viper/effects/eel/nseel-compiler.c
-    viper/effects/eel/nseel-ram.c
-    viper/effects/eel/s_str.c
-    viper/effects/eel/y.tab.c
-    viper/effects/eel/numericSys/HPFloat/*.c
+    ${VIPERDSP_EEL_SOURCES}
 
     # Effects
-    viper/effects/ArbEqWrapper.cpp
-    viper/effects/BS2B.cpp
-    viper/effects/jdsp/ArbFIRGen.cpp
-    viper/effects/jdsp/generalProg.cpp
     viper/effects/AnalogX.cpp
+    viper/effects/ArbEqWrapper.cpp
+    viper/effects/BassMono.cpp
+    viper/effects/BS2B.cpp
     viper/effects/ColorfulMusic.cpp
     viper/effects/Convolver.cpp
     viper/effects/Cure.cpp
@@ -33,27 +35,29 @@ set(VIPERDSP_SOURCES
     viper/effects/DynamicEQ.cpp
     viper/effects/DynamicSystem.cpp
     viper/effects/FETCompressor.cpp
+    viper/effects/FletcherMunson.cpp
     viper/effects/IIRFilter.cpp
+    viper/effects/LiveprogWrapper.cpp
     viper/effects/LUFSTargeting.cpp
     viper/effects/MultibandCompressor.cpp
+    viper/effects/ParametricEQ.cpp
     viper/effects/PlaybackGain.cpp
     viper/effects/PsychoacousticBass.cpp
     viper/effects/Reverberation.cpp
+    viper/effects/SignalGenerator.cpp
     viper/effects/SoftwareLimiter.cpp
     viper/effects/SpeakerCorrection.cpp
     viper/effects/SpectrumExtend.cpp
     viper/effects/StereoImager.cpp
     viper/effects/TubeSimulator.cpp
     viper/effects/VHE.cpp
-    viper/effects/LiveprogWrapper.cpp
     viper/effects/ViPERBass.cpp
     viper/effects/ViPERBassMono.cpp
     viper/effects/ViPERClarity.cpp
     viper/effects/ViPERDDC.cpp
-    viper/effects/ParametricEQ.cpp
     viper/effects/Visualizer.cpp
 
-    # Utils
+    # Utils (64-bit IEEE-754 double precision + runtime-dispatched SIMD)
     viper/utils/AdaptiveBuffer.cpp
     viper/utils/Biquad.cpp
     viper/utils/CAllpassFilter.cpp
@@ -61,6 +65,7 @@ set(VIPERDSP_SOURCES
     viper/utils/CRevModel.cpp
     viper/utils/Crossfeed.cpp
     viper/utils/DepthSurround.cpp
+    viper/utils/DoubleFft.cpp
     viper/utils/DynamicBass.cpp
     viper/utils/FIR.cpp
     viper/utils/Harmonic.cpp
@@ -73,7 +78,7 @@ set(VIPERDSP_SOURCES
     viper/utils/MultiBiquad.cpp
     viper/utils/NoiseSharpening.cpp
     viper/utils/PassFilter.cpp
-    viper/utils/PConvSingle.cpp
+    viper/utils/PConvDouble.cpp
     viper/utils/PolesFilter.cpp
     viper/utils/Polyphase.cpp
     viper/utils/QuadricTube.cpp
@@ -81,6 +86,9 @@ set(VIPERDSP_SOURCES
     viper/utils/Subwoofer.cpp
     viper/utils/TimeConstDelay.cpp
     viper/utils/WaveBuffer.cpp
+    viper/utils/simd/SimdDouble.cpp
+    viper/utils/simd/SimdDoubleAvx2.cpp
+    viper/utils/simd/SimdDoubleAvx512.cpp
 )
 
 add_library(ViPERDSP STATIC ${VIPERDSP_SOURCES})
@@ -90,7 +98,28 @@ target_include_directories(ViPERDSP PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_compile_options(ViPERDSP PRIVATE -O3 -flto)
+if(MSVC)
+    target_compile_definitions(ViPERDSP PRIVATE NOMINMAX _USE_MATH_DEFINES)
+    target_compile_options(ViPERDSP PRIVATE /fp:precise $<$<NOT:$<CONFIG:Debug>>:/O2 /Oi /Ot>)
+    set_source_files_properties(
+        viper/utils/simd/SimdDoubleAvx2.cpp
+        PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/GL-"
+    )
+    set_source_files_properties(
+        viper/utils/simd/SimdDoubleAvx512.cpp
+        PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/GL-"
+    )
+else()
+    target_compile_options(ViPERDSP PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O3 -flto>)
+    set_source_files_properties(
+        viper/utils/simd/SimdDoubleAvx2.cpp
+        PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mbmi;-mbmi2;-mf16c;-fno-lto"
+    )
+    set_source_files_properties(
+        viper/utils/simd/SimdDoubleAvx512.cpp
+        PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512dq;-mavx512cd;-mavx512bw;-mavx512vl;-mfma;-fno-lto"
+    )
+endif()
 
 if(ANDROID)
     target_link_libraries(ViPERDSP log)

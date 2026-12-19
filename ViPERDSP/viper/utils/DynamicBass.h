@@ -8,7 +8,7 @@ class DynamicBass {
 public:
     DynamicBass();
 
-    void FilterSamples(float *samples, uint32_t size);
+    void FilterSamples(double *samples, uint32_t size);
 
     void Reset();
 
@@ -26,8 +26,8 @@ public:
     uint32_t lowFreqY, highFreqY;
     uint32_t samplingRate;
     float qPeak;
-    float bassGain;
-    float sideGainX, sideGainY;
+    double bassGain;
+    double sideGainX, sideGainY;
 
     PolesFilter filterX;
     PolesFilter filterY;

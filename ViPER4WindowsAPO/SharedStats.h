@@ -14,6 +14,9 @@ constexpr uint32_t VIPER_STREAM_FLAG_DEEP_BUFFER   = 1u << 3; // 0x08: Quantum >
 constexpr uint32_t VIPER_STREAM_FLAG_LOW_LATENCY   = 1u << 4; // 0x10: Quantum <= 5.5 ms (LOW_LATENCY)
 constexpr uint32_t VIPER_STREAM_FLAG_MASTER_BYPASS = 1u << 5; // 0x20: Master FX OFF (passthrough)
 constexpr uint32_t VIPER_STREAM_FLAG_STD_BUFFER    = 1u << 6; // 0x40: Quantum 5.5..12.0 ms (STD_BUFFER)
+constexpr uint32_t VIPER_STREAM_FLAG_DOUBLE64_DSP  = 1u << 7; // 0x80: 64-bit IEEE-754 double internal DSP bus
+constexpr uint32_t VIPER_STREAM_FLAG_SIMD_AVX2     = 1u << 8; // 0x100: Runtime AVX2+FMA3 SIMD tier active
+constexpr uint32_t VIPER_STREAM_FLAG_SIMD_AVX512   = 1u << 9; // 0x200: Runtime AVX-512 SIMD tier active
 
 #pragma pack(push, 1)
 struct ViPERSharedStats {

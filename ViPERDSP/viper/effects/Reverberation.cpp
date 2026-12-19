@@ -12,7 +12,7 @@ Reverberation::Reverberation() {
     this->enable = false;
 }
 
-void Reverberation::Process(float *buffer, uint32_t size) {
+void Reverberation::Process(double *buffer, uint32_t size) {
     if (this->enable) {
         this->model.ProcessReplace(buffer, buffer + 1, size);
     }

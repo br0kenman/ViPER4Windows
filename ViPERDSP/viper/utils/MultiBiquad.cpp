@@ -51,30 +51,30 @@ double MultiBiquad::ProcessSample(double sample) {
 
 void MultiBiquad::RefreshFilter(
     FilterType type,
-    float gainAmp,
-    float frequency,
+    double gainAmp,
+    double frequency,
     uint32_t samplingRate,
-    float qFactor,
+    double qFactor,
     bool param_7
 ) {
     const uint32_t sr = (samplingRate >= 8000u) ? samplingRate : 48000u;
-    const float safeFreq = std::clamp(
-        std::isfinite(frequency) ? frequency : 1000.0f,
-        1.0f,
-        static_cast<float>(sr) * 0.495f
+    const double safeFreq = std::clamp(
+        std::isfinite(frequency) ? frequency : 1000.0,
+        1.0,
+        static_cast<double>(sr) * 0.495
     );
-    const float safeQ = std::clamp(std::isfinite(qFactor) ? qFactor : 0.7071f, 0.05f, 40.0f);
-    const float safeGainAmp = std::clamp(std::isfinite(gainAmp) ? gainAmp : 0.0f, -60.0f, 60.0f);
+    const double safeQ = std::clamp(std::isfinite(qFactor) ? qFactor : 0.7071067811865476, 0.05, 40.0);
+    const double safeGainAmp = std::clamp(std::isfinite(gainAmp) ? gainAmp : 0.0, -60.0, 60.0);
 
     double gain;
 
     if (type == FilterType::PEAK || type == FilterType::LOW_SHELF || type == HIGH_SHELF) {
-        gain = pow(10.0, (double) safeGainAmp / 40.0);
+        gain = pow(10.0, safeGainAmp / 40.0);
     } else {
-        gain = pow(10.0, (double) safeGainAmp / 20.0);
+        gain = pow(10.0, safeGainAmp / 20.0);
     }
 
-    double omega = (2.0 * M_PI * (double) safeFreq) / (double) sr;
+    double omega = (2.0 * M_PI * safeFreq) / static_cast<double>(sr);
     double sinOmega = sin(omega);
     double cosOmega = cos(omega);
 
@@ -85,13 +85,13 @@ void MultiBiquad::RefreshFilter(
         // RBJ Q-based alpha: valid for all Q > 0 and matches the Q semantics
         // exposed by the GUI. The previous slope-S formula produced sqrt() of
         // a negative number (NaN coefficients) for reachable Q/gain settings.
-        y = sinOmega / (2.0 * (double) safeQ);
+        y = sinOmega / (2.0 * safeQ);
         z = sqrt(gain) * 2.0 * y;
     } else if (param_7) {
-        y = sinh(((double) safeQ * log(2.0) * omega / 2.0) / sinOmega) * sinOmega;
+        y = sinh((safeQ * log(2.0) * omega / 2.0) / sinOmega) * sinOmega;
         z = -1.0; // Unused in this case
     } else {
-        y = sinOmega / ((double) safeQ + (double) safeQ);
+        y = sinOmega / (safeQ + safeQ);
         z = -1.0; // Unused in this case
     }
 

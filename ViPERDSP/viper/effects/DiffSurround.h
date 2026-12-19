@@ -9,7 +9,7 @@ class DiffSurround {
 public:
     DiffSurround();
 
-    void Process(float *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetDelayTime(float delayTime);
     void SetEnable(bool enable);

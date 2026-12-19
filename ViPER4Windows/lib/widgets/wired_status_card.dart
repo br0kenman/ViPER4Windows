@@ -52,9 +52,7 @@ class AudioPipelineSnapshot {
         ? stats.blockFrames
         : stats.streamMaxFrames;
     final quantumMs = (sr > 0 && qFrames > 0) ? (qFrames * 1000.0 / sr) : 0.0;
-    final dspMs = stats.cpuMicroseconds.isFinite
-        ? (stats.cpuMicroseconds / 1000.0).clamp(0.0, 999.0)
-        : 0.0;
+    final dspMs = (stats.cpuMicroseconds / 1000.0).clamp(0.0, 999.0);
 
     return AudioPipelineSnapshot(
       active: active,
@@ -99,6 +97,16 @@ String formatPipelineFlags(SharedStats stats, double quantumMs) {
   if (stats.isStreamActive) flags.add('ACTIVE');
   if (stats.isInPlace) flags.add('INPLACE');
   if (stats.isFloat32Mix) flags.add('FLOAT32_MIX');
+  if (stats.isDouble64Dsp) {
+    flags.add('FLOAT64_DSP');
+    if (stats.isSimdAvx512) {
+      flags.add('AVX512');
+    } else if (stats.isSimdAvx2) {
+      flags.add('AVX2+FMA');
+    } else {
+      flags.add('SSE2');
+    }
+  }
   if (stats.isDeepBuffer) {
     flags.add('DEEP_BUFFER');
   } else if (stats.isLowLatency) {
@@ -316,6 +324,18 @@ class AudioPipelineCard extends StatelessWidget {
               children: [
                 _metricCell('Sample Rate', formatSampleRateKhz(snap.effectiveSampleRate)),
                 _metricCell('Format', formatLabel),
+                _metricCell(
+                  'Internal DSP',
+                  stats.internalDspLabel,
+                  valueKey: const ValueKey('pipeline_internal_dsp_value'),
+                  lockSamples: const [
+                    '64-bit Double (AVX2+FMA)',
+                    '64-bit Double (AVX-512)',
+                    '64-bit Double (SSE2)',
+                    '32-bit Float',
+                    'Idle',
+                  ],
+                ),
                 _metricCell('Channels', chLabel),
                 _metricCell('Nominal PCM Rate', formatKbps(snap.nominalPcmKbps)),
                 _metricCell('Buffer Quantum', quantumText),
@@ -333,6 +353,8 @@ class AudioPipelineCard extends StatelessWidget {
               ),
               child: Text(
                 'PIPELINE FLAGS: $flagsText',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontFamily: 'Consolas',
                   fontSize: 10,
@@ -354,7 +376,19 @@ class AudioPipelineCard extends StatelessWidget {
     );
   }
 
-  Widget _metricCell(String label, String value) {
+  Widget _metricCell(
+    String label,
+    String value, {
+    Key? valueKey,
+    List<String>? lockSamples,
+  }) {
+    final valueStyle = TextStyle(
+      fontFamily: 'Consolas',
+      fontSize: 12,
+      fontWeight: FontWeight.w700,
+      fontFeatures: const [FontFeature.tabularFigures()],
+      color: AppColors.enabledText,
+    );
     return ConstrainedBox(
       constraints: const BoxConstraints(minWidth: 140),
       child: Column(
@@ -370,16 +404,21 @@ class AudioPipelineCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 2),
-          Text(
-            value,
-            style: TextStyle(
-              fontFamily: 'Consolas',
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              fontFeatures: const [FontFeature.tabularFigures()],
-              color: AppColors.enabledText,
-            ),
-          ),
+          if (lockSamples != null)
+            LockedTextWidth(
+              sizerSamples: lockSamples,
+              style: valueStyle,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                key: valueKey,
+                maxLines: 1,
+                softWrap: false,
+                style: valueStyle,
+              ),
+            )
+          else
+            Text(value, key: valueKey, style: valueStyle),
         ],
       ),
     );

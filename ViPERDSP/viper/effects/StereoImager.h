@@ -12,7 +12,8 @@ public:
 
     StereoImager();
 
-    void Process(float *samples, uint32_t size);
+    void ReserveFrames(uint32_t maxFrames);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetEnable(bool enable);
     void SetSamplingRate(uint32_t samplingRate);
@@ -40,5 +41,5 @@ private:
     std::array<MultiBiquad, NUM_CROSSOVERS> highpassRA;
     std::array<MultiBiquad, NUM_CROSSOVERS> highpassRB;
 
-    std::array<std::vector<float>, NUM_BANDS> bandBuffers;
+    std::array<std::vector<double>, NUM_BANDS> bandBuffers;
 };

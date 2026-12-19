@@ -17,11 +17,20 @@ StereoImager::StereoImager() {
     ConfigureCrossovers();
 }
 
-void StereoImager::Process(float *samples, uint32_t size) {
+void StereoImager::ReserveFrames(uint32_t maxFrames) {
+    const size_t required = static_cast<size_t>(maxFrames) * 2u;
+    for (uint32_t b = 0; b < NUM_BANDS; ++b) {
+        if (this->bandBuffers[b].size() < required) {
+            this->bandBuffers[b].resize(required, 0.0);
+        }
+    }
+}
+
+void StereoImager::Process(double *samples, uint32_t size) {
     if (!this->enable) return;
     if (size == 0) return;
 
-    uint32_t frameCount = size * 2;
+    const uint32_t frameCount = size * 2;
 
     for (uint32_t b = 0; b < NUM_BANDS; b++) {
         if (this->bandBuffers[b].size() < frameCount) {
@@ -30,9 +39,10 @@ void StereoImager::Process(float *samples, uint32_t size) {
     }
 
     for (uint32_t b = 0; b < NUM_BANDS; b++) {
+        const double width = static_cast<double>(this->bandWidths[b]);
         for (uint32_t i = 0; i < frameCount; i += 2) {
-            double sL = static_cast<double>(samples[i]);
-            double sR = static_cast<double>(samples[i + 1]);
+            double sL = samples[i];
+            double sR = samples[i + 1];
 
             if (b == 0) {
                 sL = this->lowpassLA[0].ProcessSample(sL);
@@ -55,12 +65,8 @@ void StereoImager::Process(float *samples, uint32_t size) {
                 sR = this->lowpassRB[1].ProcessSample(sR);
             }
 
-            float fL = static_cast<float>(sL);
-            float fR = static_cast<float>(sR);
-
-            float mid = (fL + fR) * 0.5f;
-            float side = (fL - fR) * 0.5f;
-            side *= this->bandWidths[b];
+            const double mid = (sL + sR) * 0.5;
+            const double side = (sL - sR) * 0.5 * width;
 
             this->bandBuffers[b][i] = mid + side;
             this->bandBuffers[b][i + 1] = mid - side;
@@ -68,8 +74,8 @@ void StereoImager::Process(float *samples, uint32_t size) {
     }
 
     for (uint32_t i = 0; i < frameCount; i += 2) {
-        float sumL = 0.0f;
-        float sumR = 0.0f;
+        double sumL = 0.0;
+        double sumR = 0.0;
         for (uint32_t b = 0; b < NUM_BANDS; b++) {
             sumL += this->bandBuffers[b][i];
             sumR += this->bandBuffers[b][i + 1];

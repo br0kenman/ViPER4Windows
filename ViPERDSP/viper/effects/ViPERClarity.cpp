@@ -17,7 +17,7 @@ ViPERClarity::ViPERClarity() {
     Reset();
 }
 
-void ViPERClarity::Process(float *samples, uint32_t size) {
+void ViPERClarity::Process(double *samples, uint32_t size) {
     if (!this->enable) return;
 
     switch (this->processMode) {
@@ -27,8 +27,8 @@ void ViPERClarity::Process(float *samples, uint32_t size) {
         }
         case ClarityMode::OZONE: {
             for (uint32_t i = 0; i < size * 2; i += 2) {
-                samples[i] = (float) this->highShelf[0].Process(samples[i]);
-                samples[i + 1] = (float) this->highShelf[1].Process(samples[i + 1]);
+                samples[i] = this->highShelf[0].Process(samples[i]);
+                samples[i + 1] = this->highShelf[1].Process(samples[i + 1]);
             }
             break;
         }

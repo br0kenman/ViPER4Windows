@@ -23,7 +23,7 @@ struct Crossfeed::Preset Cure::GetPreset() {
     return this->crossfeed.GetPreset();
 }
 
-void Cure::Process(float *buffer, uint32_t size) {
+void Cure::Process(double *buffer, uint32_t size) {
     if (!this->enabled) return;
 
     this->crossfeed.ProcessFrames(buffer, size);

@@ -33,12 +33,12 @@ void Biquad::Reset() {
     this->y2 = 0.0;
 }
 
-void Biquad::SetBandPassParameter(float frequency, uint32_t samplingRate, float qFactor) {
-    double omega = (2.0 * M_PI * (double) frequency) / (double) samplingRate;
+void Biquad::SetBandPassParameter(double frequency, uint32_t samplingRate, double qFactor) {
+    double omega = (2.0 * M_PI * frequency) / static_cast<double>(samplingRate);
     double sinOmega = sin(omega);
     double cosOmega = cos(omega);
 
-    double alpha = sinOmega / ((double) qFactor + (double) qFactor);
+    double alpha = sinOmega / (qFactor + qFactor);
 
     double a0 = alpha + 1.0;
     double a1 = cosOmega * -2.0;
@@ -60,9 +60,10 @@ void Biquad::SetCoeffs(double a0, double a1, double a2, double b0, double b1, do
 }
 
 void Biquad::SetHighPassParameter(
-    float frequency, uint32_t samplingRate, double dbGain, float qFactor, double param_6
+    double frequency, uint32_t samplingRate, double dbGain, double qFactor, double param_6
 ) {
-    double omega = (2.0 * M_PI * (double) frequency) / (double) samplingRate;
+    (void) param_6;
+    double omega = (2.0 * M_PI * frequency) / static_cast<double>(samplingRate);
     double sinOmega = sin(omega);
     double cosOmega = cos(omega);
 
@@ -70,7 +71,7 @@ void Biquad::SetHighPassParameter(
     double sqrtA = sqrt(A);
 
     double z =
-        sinOmega / 2.0 * sqrt((1.0 / A + A) * (1.0 / (double) qFactor - 1.0) + 2.0);
+        sinOmega / 2.0 * sqrt((1.0 / A + A) * (1.0 / qFactor - 1.0) + 2.0);
 
     double a0 = (A + 1.0) - (A - 1.0) * cosOmega + (sqrtA * 2.0) * z;
     double a1 = ((A - 1.0) - (A + 1.0) * cosOmega) * 2.0;
@@ -82,12 +83,12 @@ void Biquad::SetHighPassParameter(
     SetCoeffs(a0, a1, a2, b0, b1, b2);
 }
 
-void Biquad::SetLowPassParameter(float frequency, uint32_t samplingRate, float qFactor) {
-    double omega = (2.0 * M_PI * (double) frequency) / (double) samplingRate;
+void Biquad::SetLowPassParameter(double frequency, uint32_t samplingRate, double qFactor) {
+    double omega = (2.0 * M_PI * frequency) / static_cast<double>(samplingRate);
     double sinOmega = sin(omega);
     double cosOmega = cos(omega);
 
-    double alpha = sinOmega / ((double) qFactor + (double) qFactor);
+    double alpha = sinOmega / (qFactor + qFactor);
 
     double a0 = alpha + 1.0;
     double a1 = cosOmega * -2.0;

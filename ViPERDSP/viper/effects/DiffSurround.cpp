@@ -13,11 +13,11 @@ DiffSurround::DiffSurround() :
     Reset();
 }
 
-void DiffSurround::Process(float *samples, uint32_t size) {
+void DiffSurround::Process(double *samples, uint32_t size) {
     if (!this->enable) return;
 
-    float *bufs[2];
-    float *outbufs[2];
+    double *bufs[2];
+    double *outbufs[2];
 
     bufs[0] = this->buffers[0].PushZerosGetBuffer(size);
     bufs[1] = this->buffers[1].PushZerosGetBuffer(size);
@@ -34,17 +34,17 @@ void DiffSurround::Process(float *samples, uint32_t size) {
             samples[i] = outbufs[i % 2][i / 2];
         }
     } else {
-        int delayedCh = this->reverse ? 0 : 1;
-        int directCh = 1 - delayedCh;
-        float wet = this->wetDryMix;
-        float dry = 1.0f - wet;
+        const int delayedCh = this->reverse ? 0 : 1;
+        const int directCh = 1 - delayedCh;
+        const double wet = static_cast<double>(this->wetDryMix);
+        const double dry = 1.0 - wet;
 
         for (uint32_t i = 0; i < size; i++) {
-            float directSample = outbufs[directCh][i];
-            float delayedSample = outbufs[delayedCh][i];
+            const double directSample = outbufs[directCh][i];
+            double delayedSample = outbufs[delayedCh][i];
 
             if (this->lpCutoff > 0.0f) {
-                delayedSample = (float) this->lpFilter.ProcessSample(delayedSample);
+                delayedSample = this->lpFilter.ProcessSample(delayedSample);
             }
 
             samples[i * 2 + directCh] = directSample;

@@ -8,7 +8,7 @@ class ColorfulMusic {
 public:
     ColorfulMusic();
 
-    void Process(float *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetDepthValue(short depthValue);
     void SetEnable(bool enable);

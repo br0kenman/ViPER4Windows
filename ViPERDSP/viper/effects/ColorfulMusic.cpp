@@ -9,7 +9,7 @@ ColorfulMusic::ColorfulMusic() {
     this->depthSurround.SetStrength(0);
 }
 
-void ColorfulMusic::Process(float *samples, uint32_t size) {
+void ColorfulMusic::Process(double *samples, uint32_t size) {
     if (!this->enabled) return;
 
     this->depthSurround.Process(samples, size);

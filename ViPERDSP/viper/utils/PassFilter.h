@@ -9,7 +9,7 @@ public:
     PassFilter();
 
     void Reset();
-    void ProcessFrames(float *buffer, uint32_t size);
+    void ProcessFrames(double *buffer, uint32_t size);
     void SetSamplingRate(uint32_t samplingRate);
 
 private:

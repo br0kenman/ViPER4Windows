@@ -1,4 +1,11 @@
 #include "LiveprogWrapper.h"
+#include "eel/ns-eel.h"
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
 #include "../../include/log.h"
 #include <chrono>
 #include <cmath>
@@ -497,7 +504,8 @@ bool LiveprogWrapper::loadScript(
     return true;
 }
 
-void LiveprogWrapper::process(float *samples, int numSamples, int channels, int sampleRate) {
+void LiveprogWrapper::process(double *samples, int numSamples, int channels, int sampleRate) {
+    if (!samples || numSamples <= 0 || channels <= 0) return;
     std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
     if (!lock.owns_lock()) return;
     if (!m_ready || !m_sampleCode || !m_vm) return;
@@ -531,8 +539,8 @@ void LiveprogWrapper::process(float *samples, int numSamples, int channels, int 
     }
 
     for (int i = 0; i < numSamples; ++i) {
-        if (m_varSpl0) *m_varSpl0 = samples[i * channels];
-        if (m_varSpl1 && channels > 1) *m_varSpl1 = samples[i * channels + 1];
+        if (m_varSpl0) *m_varSpl0 = static_cast<float>(samples[i * channels]);
+        if (m_varSpl1 && channels > 1) *m_varSpl1 = static_cast<float>(samples[i * channels + 1]);
 
         if (!ExecuteEelCodeSafe(m_sampleCode, &excCode)) {
             m_ready = false;
@@ -545,11 +553,11 @@ void LiveprogWrapper::process(float *samples, int numSamples, int channels, int 
 
         if (m_varSpl0) {
             const float out0 = *m_varSpl0;
-            samples[i * channels] = std::isfinite(out0) ? out0 : 0.0f;
+            samples[i * channels] = std::isfinite(out0) ? static_cast<double>(out0) : 0.0;
         }
         if (m_varSpl1 && channels > 1) {
             const float out1 = *m_varSpl1;
-            samples[i * channels + 1] = std::isfinite(out1) ? out1 : 0.0f;
+            samples[i * channels + 1] = std::isfinite(out1) ? static_cast<double>(out1) : 0.0;
         }
     }
 }

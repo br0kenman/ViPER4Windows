@@ -7,7 +7,7 @@ class DynamicSystem {
 public:
     DynamicSystem();
 
-    void Process(float *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetBassGain(float gain);
     void SetEnable(bool enable);

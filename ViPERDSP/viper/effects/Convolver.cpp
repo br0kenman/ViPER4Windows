@@ -2,13 +2,18 @@
 #include "../../include/log.h"
 #include "../constants.h"
 #include "../utils/WaveReader.h"
+#include "../utils/simd/SimdDouble.h"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <vector>
 
-static uint32_t calculate_crc32(const uint8_t *data, uint32_t length) {
+namespace {
+constexpr double kPi = 3.1415926535897932384626433832795;
+constexpr uint32_t kMaxConvolverFrames = 4u * 1024u * 1024u;
+
+uint32_t calculate_crc32(const uint8_t *data, size_t length) noexcept {
     static const uint32_t crc_table[256] = {
         0x00000000, 0x77073096, 0xEE0E612C, 0x990951BA, 0x076DC419, 0x706AF48F,
         0xE963A535, 0x9E6495A3, 0x0EDB8832, 0x79DCB8A4, 0xE0D5E91E, 0x97D2D988,
@@ -56,34 +61,108 @@ static uint32_t calculate_crc32(const uint8_t *data, uint32_t length) {
     };
 
     uint32_t crc = 0xffffffffu;
-    for (uint32_t i = 0; i < length; ++i) {
+    for (size_t i = 0; i < length; ++i) {
         crc = crc_table[(crc ^ data[i]) & 0xffu] ^ (crc >> 8);
     }
     return ~crc;
 }
+
+inline void *UnloadSentinelRaw() noexcept {
+    return reinterpret_cast<void *>(static_cast<uintptr_t>(1u));
+}
+} // namespace
 
 Convolver::Convolver() :
     quadBufL1{},
     quadBufL2{},
     quadBufR1{},
     quadBufR2{},
+    fadeInputCopy{},
+    fadeOldOut{},
+    pendingState(nullptr),
+    hasUsableKernelFlag(false),
+    lastPublishedCrc(0),
+    lastPublishedChannels(0),
+    lastPublishedFrames(0),
+    fadePos(0),
+    fadeLen(0),
     kernelId(0),
     kernelBuffer(nullptr),
     expectedSize(0),
     currentSize(0),
     channelCount(0),
     currentKernelBufferCrc(0),
-    crossChannel(0.0f),
+    crossChannel(0.0),
     isValidCrossChannel(false),
-    outputGain(1.0f),
-    smoothedGain(1.0f),
+    outputGain(1.0),
+    smoothedGain(1.0),
     samplingRate(VIPER_DEFAULT_SAMPLING_RATE),
     enable(false) {
+    retiredSlots[0].store(nullptr, std::memory_order_relaxed);
+    retiredSlots[1].store(nullptr, std::memory_order_relaxed);
     memset(this->kernelFilePath, 0, sizeof(this->kernelFilePath));
 }
 
 Convolver::~Convolver() {
+    KernelState *pending = pendingState.exchange(nullptr, std::memory_order_acq_rel);
+    if (pending != nullptr && pending != reinterpret_cast<KernelState *>(UnloadSentinelRaw())) {
+        delete pending;
+    }
+    DrainRetiredOffRt();
+    activeState.reset();
+    fadingOutState.reset();
     delete[] this->kernelBuffer;
+}
+
+void Convolver::DrainRetiredOffRt() noexcept {
+    for (auto &slot : retiredSlots) {
+        KernelState *old = slot.exchange(nullptr, std::memory_order_acq_rel);
+        delete old;
+    }
+}
+
+void Convolver::RetireOnRt(std::unique_ptr<KernelState> &state) noexcept {
+    if (!state) return;
+    KernelState *raw = state.get();
+    for (auto &slot : retiredSlots) {
+        KernelState *expected = nullptr;
+        if (slot.compare_exchange_strong(
+                expected, raw, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            state.release();
+            return;
+        }
+    }
+    // Both retired slots still awaiting off-RT drain: keep owned without
+    // freeing on the RT thread; next off-RT swap drains both slots first.
+    state->ResetState();
+}
+
+void Convolver::ApplyPendingSwapOnRt() noexcept {
+    KernelState *incoming = pendingState.exchange(nullptr, std::memory_order_acq_rel);
+    if (!incoming) return;
+
+    if (incoming == reinterpret_cast<KernelState *>(UnloadSentinelRaw())) {
+        this->fadePos = 0u;
+        this->fadeLen = 0u;
+        RetireOnRt(fadingOutState);
+        RetireOnRt(activeState);
+        return;
+    }
+
+    if (activeState && activeState->usable && this->enable.load(std::memory_order_relaxed)) {
+        // Retire any interrupted fade-out before replacing fadingOutState (zero RT free)
+        RetireOnRt(fadingOutState);
+        fadingOutState = std::move(activeState);
+        this->fadePos = 0u;
+        const uint32_t sr = this->samplingRate.load(std::memory_order_relaxed);
+        this->fadeLen = std::clamp<uint32_t>(sr / 100u, 64u, 4096u);
+    } else {
+        RetireOnRt(fadingOutState);
+        RetireOnRt(activeState);
+        this->fadePos = 0u;
+        this->fadeLen = 0u;
+    }
+    activeState.reset(incoming);
 }
 
 void Convolver::ClearKernelBuffer() {
@@ -94,17 +173,17 @@ void Convolver::ClearKernelBuffer() {
     this->channelCount = 0;
 }
 
-std::unique_ptr<Convolver::KernelState> Convolver::BuildKernelState(
-    const float *interleavedSamples,
+std::unique_ptr<Convolver::KernelState> Convolver::BuildKernelStateDouble(
+    const double *interleavedSamples,
     uint32_t frameCount,
     uint32_t channels,
     uint32_t crc
 ) {
-    if (!interleavedSamples || frameCount < 16) {
+    if (!interleavedSamples || frameCount < 16u || frameCount > kMaxConvolverFrames) {
         VIPER_LOGW("Convolver: invalid kernel (samples=%p frames=%u)", interleavedSamples, frameCount);
         return nullptr;
     }
-    if (channels != 1 && channels != 2 && channels != 4) {
+    if (channels != 1u && channels != 2u && channels != 4u) {
         VIPER_LOGW("Convolver: unsupported channel count %u (expected 1, 2, or 4)", channels);
         return nullptr;
     }
@@ -114,57 +193,58 @@ std::unique_ptr<Convolver::KernelState> Convolver::BuildKernelState(
     state->channels = channels;
     state->frames = frameCount;
 
+    const int segSize = PConvDouble::ChooseOptimalSegmentSize(static_cast<int>(frameCount));
     bool loadOk = false;
-    if (channels == 1) {
-        // Sanitize non-finite samples so corrupt IRs never poison FFT state.
-        std::vector<float> ch1(frameCount);
-        for (uint32_t i = 0; i < frameCount; ++i) {
-            const float s = interleavedSamples[i];
-            ch1[i] = std::isfinite(s) ? s : 0.0f;
+
+    if (channels == 1u) {
+        std::vector<double> ch1(frameCount);
+        for (size_t i = 0; i < frameCount; ++i) {
+            const double s = interleavedSamples[i];
+            ch1[i] = std::isfinite(s) ? s : 0.0;
         }
-        int r1 = state->ch1.LoadKernel(ch1.data(), frameCount, kConvSegmentSize);
-        int r2 = state->ch2.LoadKernel(ch1.data(), frameCount, kConvSegmentSize);
+        const int r1 = state->ch1.LoadKernel(ch1.data(), static_cast<int>(frameCount), segSize);
+        const int r2 = state->ch2.LoadKernel(ch1.data(), static_cast<int>(frameCount), segSize);
         loadOk = (r1 != 0 && r2 != 0);
         state->isQuad = false;
-    } else if (channels == 2) {
-        std::vector<float> ch1(frameCount);
-        std::vector<float> ch2(frameCount);
-        for (uint32_t i = 0; i < frameCount; ++i) {
-            const float l = interleavedSamples[i * 2];
-            const float r = interleavedSamples[i * 2 + 1];
-            ch1[i] = std::isfinite(l) ? l : 0.0f;
-            ch2[i] = std::isfinite(r) ? r : 0.0f;
+    } else if (channels == 2u) {
+        std::vector<double> ch1(frameCount);
+        std::vector<double> ch2(frameCount);
+        for (size_t i = 0; i < frameCount; ++i) {
+            const double l = interleavedSamples[i * 2u];
+            const double r = interleavedSamples[i * 2u + 1u];
+            ch1[i] = std::isfinite(l) ? l : 0.0;
+            ch2[i] = std::isfinite(r) ? r : 0.0;
         }
-        int r1 = state->ch1.LoadKernel(ch1.data(), frameCount, kConvSegmentSize);
-        int r2 = state->ch2.LoadKernel(ch2.data(), frameCount, kConvSegmentSize);
+        const int r1 = state->ch1.LoadKernel(ch1.data(), static_cast<int>(frameCount), segSize);
+        const int r2 = state->ch2.LoadKernel(ch2.data(), static_cast<int>(frameCount), segSize);
         loadOk = (r1 != 0 && r2 != 0);
         state->isQuad = false;
-    } else if (channels == 4) {
+    } else if (channels == 4u) {
         // 4-channel True-Stereo IRS layout: ch0=L->L, ch1=L->R, ch2=R->L, ch3=R->R.
-        std::vector<float> ch1(frameCount);
-        std::vector<float> ch2(frameCount);
-        std::vector<float> ch3(frameCount);
-        std::vector<float> ch4(frameCount);
-        for (uint32_t i = 0; i < frameCount; ++i) {
-            const float s0 = interleavedSamples[i * 4];
-            const float s1 = interleavedSamples[i * 4 + 1];
-            const float s2 = interleavedSamples[i * 4 + 2];
-            const float s3 = interleavedSamples[i * 4 + 3];
-            ch1[i] = std::isfinite(s0) ? s0 : 0.0f;
-            ch2[i] = std::isfinite(s1) ? s1 : 0.0f;
-            ch3[i] = std::isfinite(s2) ? s2 : 0.0f;
-            ch4[i] = std::isfinite(s3) ? s3 : 0.0f;
+        std::vector<double> ch1(frameCount);
+        std::vector<double> ch2(frameCount);
+        std::vector<double> ch3(frameCount);
+        std::vector<double> ch4(frameCount);
+        for (size_t i = 0; i < frameCount; ++i) {
+            const double s0 = interleavedSamples[i * 4u];
+            const double s1 = interleavedSamples[i * 4u + 1u];
+            const double s2 = interleavedSamples[i * 4u + 2u];
+            const double s3 = interleavedSamples[i * 4u + 3u];
+            ch1[i] = std::isfinite(s0) ? s0 : 0.0;
+            ch2[i] = std::isfinite(s1) ? s1 : 0.0;
+            ch3[i] = std::isfinite(s2) ? s2 : 0.0;
+            ch4[i] = std::isfinite(s3) ? s3 : 0.0;
         }
-        int r1 = state->ch1.LoadKernel(ch1.data(), frameCount, kConvSegmentSize);
-        int r2 = state->ch2.LoadKernel(ch2.data(), frameCount, kConvSegmentSize);
-        int r3 = state->ch3.LoadKernel(ch3.data(), frameCount, kConvSegmentSize);
-        int r4 = state->ch4.LoadKernel(ch4.data(), frameCount, kConvSegmentSize);
+        const int r1 = state->ch1.LoadKernel(ch1.data(), static_cast<int>(frameCount), segSize);
+        const int r2 = state->ch2.LoadKernel(ch2.data(), static_cast<int>(frameCount), segSize);
+        const int r3 = state->ch3.LoadKernel(ch3.data(), static_cast<int>(frameCount), segSize);
+        const int r4 = state->ch4.LoadKernel(ch4.data(), static_cast<int>(frameCount), segSize);
         loadOk = (r1 != 0 && r2 != 0 && r3 != 0 && r4 != 0);
         state->isQuad = loadOk;
     }
 
     if (!loadOk) {
-        VIPER_LOGE("Convolver: PConvSingle::LoadKernel failed (ch=%u frames=%u)", channels, frameCount);
+        VIPER_LOGE("Convolver: PConvDouble::LoadKernel failed (ch=%u frames=%u)", channels, frameCount);
         return nullptr;
     }
 
@@ -173,61 +253,110 @@ std::unique_ptr<Convolver::KernelState> Convolver::BuildKernelState(
     return state;
 }
 
+bool Convolver::LoadKernelDirectDouble(
+    const double *interleavedSamples,
+    uint32_t frameCount,
+    uint32_t channels,
+    uint32_t crc
+) {
+    if (!interleavedSamples || frameCount == 0u || channels == 0u) {
+        UnloadKernel();
+        return true;
+    }
+    if (frameCount < 16u || frameCount > kMaxConvolverFrames
+        || (channels != 1u && channels != 2u && channels != 4u)) {
+        return false;
+    }
+
+    if (crc == 0u) {
+        const size_t byteLen =
+            static_cast<size_t>(frameCount) * static_cast<size_t>(channels) * sizeof(double);
+        crc = calculate_crc32(reinterpret_cast<const uint8_t *>(interleavedSamples), byteLen);
+    }
+
+    {
+        std::lock_guard<std::mutex> g(writerMutex);
+        DrainRetiredOffRt();
+        if (hasUsableKernelFlag.load(std::memory_order_acquire)
+            && lastPublishedCrc == crc
+            && lastPublishedChannels == channels
+            && lastPublishedFrames == frameCount) {
+            return true;
+        }
+    }
+
+    // Build all PConvDouble 64-bit FFT plans OFF any lock so audio never stalls!
+    auto built = BuildKernelStateDouble(interleavedSamples, frameCount, channels, crc);
+    if (!built) {
+        return false;
+    }
+
+    KernelState *unclaimed = nullptr;
+    {
+        std::lock_guard<std::mutex> g(writerMutex);
+        DrainRetiredOffRt();
+        unclaimed = pendingState.exchange(built.release(), std::memory_order_acq_rel);
+        lastPublishedCrc = crc;
+        lastPublishedChannels = channels;
+        lastPublishedFrames = frameCount;
+        currentKernelBufferCrc = crc;
+        memset(kernelFilePath, 0, sizeof(kernelFilePath));
+        kernelId.store(crc, std::memory_order_release);
+        hasUsableKernelFlag.store(true, std::memory_order_release);
+    }
+    if (unclaimed != nullptr && unclaimed != reinterpret_cast<KernelState *>(UnloadSentinelRaw())) {
+        delete unclaimed;
+    }
+    return true;
+}
+
 bool Convolver::LoadKernelDirect(
     const float *interleavedSamples,
     uint32_t frameCount,
     uint32_t channels,
     uint32_t crc
 ) {
-    if (!interleavedSamples || frameCount == 0 || channels == 0) {
+    if (!interleavedSamples || frameCount == 0u || channels == 0u) {
         UnloadKernel();
         return true;
     }
-
-    if (crc == 0) {
-        crc = calculate_crc32(
-            reinterpret_cast<const uint8_t *>(interleavedSamples),
-            frameCount * channels * static_cast<uint32_t>(sizeof(float))
-        );
-    }
-
-    // Check if identical kernel is already loaded (quick lock).
-    {
-        std::lock_guard<std::mutex> g(swapMutex);
-        if (activeState && activeState->usable && activeState->crc == crc
-            && activeState->channels == channels && activeState->frames == frameCount) {
-            activeState->ResetState();
-            return true;
-        }
-    }
-
-    // Build all PConvSingle FFT plans OFF the RT lock so audio never stalls!
-    auto built = BuildKernelState(interleavedSamples, frameCount, channels, crc);
-    if (!built) {
+    if (frameCount < 16u || frameCount > kMaxConvolverFrames
+        || (channels != 1u && channels != 2u && channels != 4u)) {
         return false;
     }
 
-    std::unique_ptr<KernelState> oldState;
-    {
-        std::lock_guard<std::mutex> g(swapMutex);
-        oldState = std::move(activeState);
-        activeState = std::move(built);
-        currentKernelBufferCrc = crc;
-        memset(kernelFilePath, 0, sizeof(kernelFilePath));
-        kernelId = crc;
+    const size_t total = static_cast<size_t>(frameCount) * static_cast<size_t>(channels);
+    if (crc == 0u) {
+        crc = calculate_crc32(
+            reinterpret_cast<const uint8_t *>(interleavedSamples),
+            total * sizeof(float)
+        );
     }
-    // oldState destroyed cleanly here outside swapMutex.
-    return true;
+
+    std::vector<double> promoted(total);
+    SimdDouble::ConvertFloatToDouble(promoted.data(), interleavedSamples, total);
+    return LoadKernelDirectDouble(promoted.data(), frameCount, channels, crc);
 }
 
 void Convolver::UnloadKernel() {
-    std::unique_ptr<KernelState> oldState;
+    KernelState *unclaimed = nullptr;
     {
-        std::lock_guard<std::mutex> g(swapMutex);
-        oldState = std::move(activeState);
+        std::lock_guard<std::mutex> g(writerMutex);
+        DrainRetiredOffRt();
+        unclaimed = pendingState.exchange(
+            reinterpret_cast<KernelState *>(UnloadSentinelRaw()),
+            std::memory_order_acq_rel
+        );
+        lastPublishedCrc = 0;
+        lastPublishedChannels = 0;
+        lastPublishedFrames = 0;
         currentKernelBufferCrc = 0;
-        kernelId = 0;
+        kernelId.store(0u, std::memory_order_release);
+        hasUsableKernelFlag.store(false, std::memory_order_release);
         memset(kernelFilePath, 0, sizeof(kernelFilePath));
+    }
+    if (unclaimed != nullptr && unclaimed != reinterpret_cast<KernelState *>(UnloadSentinelRaw())) {
+        delete unclaimed;
     }
     ClearKernelBuffer();
 }
@@ -251,7 +380,8 @@ void Convolver::CommitKernelBuffer(
     const bool validChannels =
         (this->channelCount == 1 || this->channelCount == 2 || this->channelCount == 4);
     const uint32_t calculatedCrc = calculate_crc32(
-        reinterpret_cast<const uint8_t *>(this->kernelBuffer), this->currentSize * 4
+        reinterpret_cast<const uint8_t *>(this->kernelBuffer),
+        static_cast<size_t>(this->currentSize) * sizeof(float)
     );
     if (!validChannels || calculatedCrc != param_2) {
         VIPER_LOGE(
@@ -268,8 +398,7 @@ void Convolver::CommitKernelBuffer(
     const bool ok =
         LoadKernelDirect(this->kernelBuffer, framesPerChannel, this->channelCount, calculatedCrc);
     if (ok) {
-        std::lock_guard<std::mutex> g(swapMutex);
-        this->kernelId = newKernelId;
+        this->kernelId.store(newKernelId, std::memory_order_release);
     } else {
         UnloadKernel();
     }
@@ -277,22 +406,21 @@ void Convolver::CommitKernelBuffer(
 }
 
 bool Convolver::GetEnabled() {
-    return this->enable;
+    return this->enable.load(std::memory_order_acquire);
 }
 
 bool Convolver::HasUsableKernel() {
-    std::lock_guard<std::mutex> g(swapMutex);
-    return activeState && activeState->usable;
+    return this->hasUsableKernelFlag.load(std::memory_order_acquire);
 }
 
 uint32_t Convolver::GetKernelID() {
-    return this->kernelId;
+    return this->kernelId.load(std::memory_order_acquire);
 }
 
 void Convolver::PrepareKernelBuffer(uint32_t param_1, uint32_t param_2, int32_t param_3) {
     if (param_3 == 0) {
         if ((param_2 == 1 || param_2 == 2 || param_2 == 4) && param_1 > 0
-            && param_1 <= 4u * 1024u * 1024u) {
+            && param_1 <= kMaxConvolverFrames) {
             delete[] this->kernelBuffer;
             this->kernelBuffer = new float[param_1];
             this->expectedSize = param_1;
@@ -304,66 +432,115 @@ void Convolver::PrepareKernelBuffer(uint32_t param_1, uint32_t param_2, int32_t 
     }
 }
 
-uint32_t Convolver::Process(float *source, float *dest, uint32_t frameSize) {
-    if (this->enable && frameSize > 0) {
-        // Non-blocking lock: swapMutex is only held for ~100ns during pointer swap.
-        std::unique_lock<std::mutex> g(swapMutex, std::try_to_lock);
-        if (g.owns_lock() && activeState && activeState->usable
+void Convolver::ProcessKernelChunk(
+    KernelState &state, const double *srcPtr, double *dstPtr, uint32_t n
+) noexcept {
+    const bool quadActive =
+        state.isQuad && state.ch3.InstanceUsable() && state.ch4.InstanceUsable();
+    if (quadActive) {
+        for (uint32_t i = 0; i < n; i++) {
+            const double inL = srcPtr[static_cast<size_t>(i) * 2u];
+            const double inR = srcPtr[static_cast<size_t>(i) * 2u + 1u];
+            this->quadBufL1[i] = inL;
+            this->quadBufL2[i] = inL;
+            this->quadBufR1[i] = inR;
+            this->quadBufR2[i] = inR;
+        }
+        state.ch1.Convolve(this->quadBufL1.data(), n); // L -> L
+        state.ch2.Convolve(this->quadBufL2.data(), n); // L -> R
+        state.ch3.Convolve(this->quadBufR1.data(), n); // R -> L
+        state.ch4.Convolve(this->quadBufR2.data(), n); // R -> R
+        for (uint32_t i = 0; i < n; i++) {
+            dstPtr[static_cast<size_t>(i) * 2u] = this->quadBufL1[i] + this->quadBufR1[i];
+            dstPtr[static_cast<size_t>(i) * 2u + 1u] = this->quadBufL2[i] + this->quadBufR2[i];
+        }
+    } else {
+        if (srcPtr != dstPtr) {
+            memcpy(dstPtr, srcPtr, static_cast<size_t>(n) * 2u * sizeof(double));
+        }
+        state.ch1.ConvolveInterleaved(dstPtr, 0, n);
+        state.ch2.ConvolveInterleaved(dstPtr, 1, n);
+    }
+}
+
+uint32_t Convolver::Process(double *source, double *dest, uint32_t frameSize) {
+    // 100% wait-free RT handoff: claim any pending kernel swap immediately so
+    // Process() never contends on a mutex and never drops a block to dry audio.
+    ApplyPendingSwapOnRt();
+
+    if (this->enable.load(std::memory_order_acquire) && frameSize > 0u) {
+        if (activeState && activeState->usable
             && activeState->ch1.InstanceUsable() && activeState->ch2.InstanceUsable()) {
-            const bool quadActive = activeState->isQuad && activeState->ch3.InstanceUsable()
-                                    && activeState->ch4.InstanceUsable();
-            const float targetGain = this->outputGain;
-            const bool applyGain = (std::fabs(targetGain - 1.0f) > 1e-4f)
-                                   || (std::fabs(this->smoothedGain - 1.0f) > 1e-4f);
-            const float gainSmoothCoeff = 0.005f;
+            const double targetGain = this->outputGain.load(std::memory_order_relaxed);
+            const bool applyGain = (std::fabs(targetGain - 1.0) > 1e-6)
+                                   || (std::fabs(this->smoothedGain - 1.0) > 1e-6);
+            constexpr double gainSmoothCoeff = 0.005;
 
-            for (uint32_t off = 0; off < frameSize; off += kConvSegmentSize) {
-                const uint32_t n = (frameSize - off < kConvSegmentSize)
+            for (uint32_t off = 0; off < frameSize; off += kConvChunkFrames) {
+                const uint32_t n = (frameSize - off < kConvChunkFrames)
                                        ? (frameSize - off)
-                                       : kConvSegmentSize;
-                const float *srcPtr = source + off * 2;
-                float *bufPtr = dest + off * 2;
+                                       : kConvChunkFrames;
+                const double *srcPtr = source + static_cast<size_t>(off) * 2u;
+                double *bufPtr = dest + static_cast<size_t>(off) * 2u;
 
-                if (quadActive) {
-                    for (uint32_t i = 0; i < n; i++) {
-                        const float inL = srcPtr[i * 2];
-                        const float inR = srcPtr[i * 2 + 1];
-                        this->quadBufL1[i] = inL;
-                        this->quadBufL2[i] = inL;
-                        this->quadBufR1[i] = inR;
-                        this->quadBufR2[i] = inR;
+                const bool crossfading =
+                    (fadingOutState && fadingOutState->usable
+                     && fadingOutState->ch1.InstanceUsable()
+                     && fadingOutState->ch2.InstanceUsable()
+                     && this->fadeLen > 0u && this->fadePos < this->fadeLen);
+
+                if (crossfading) {
+                    // Preserve input before in-place overwrite so both states see exact dry audio
+                    memcpy(
+                        this->fadeInputCopy.data(),
+                        srcPtr,
+                        static_cast<size_t>(n) * 2u * sizeof(double)
+                    );
+                    ProcessKernelChunk(*activeState, this->fadeInputCopy.data(), bufPtr, n);
+                    ProcessKernelChunk(
+                        *fadingOutState, this->fadeInputCopy.data(), this->fadeOldOut.data(), n
+                    );
+
+                    const double invLen = kPi / static_cast<double>(this->fadeLen);
+                    for (uint32_t i = 0; i < n; ++i) {
+                        const double alpha = (this->fadePos < this->fadeLen)
+                            ? (0.5 * (1.0 - std::cos(static_cast<double>(this->fadePos) * invLen)))
+                            : 1.0;
+                        const double inv = 1.0 - alpha;
+                        bufPtr[static_cast<size_t>(i) * 2u] =
+                            this->fadeOldOut[static_cast<size_t>(i) * 2u] * inv
+                            + bufPtr[static_cast<size_t>(i) * 2u] * alpha;
+                        bufPtr[static_cast<size_t>(i) * 2u + 1u] =
+                            this->fadeOldOut[static_cast<size_t>(i) * 2u + 1u] * inv
+                            + bufPtr[static_cast<size_t>(i) * 2u + 1u] * alpha;
+                        if (this->fadePos < this->fadeLen) {
+                            ++this->fadePos;
+                        }
                     }
-                    activeState->ch1.Convolve(this->quadBufL1.data(), n); // L -> L
-                    activeState->ch2.Convolve(this->quadBufL2.data(), n); // L -> R
-                    activeState->ch3.Convolve(this->quadBufR1.data(), n); // R -> L
-                    activeState->ch4.Convolve(this->quadBufR2.data(), n); // R -> R
-                    for (uint32_t i = 0; i < n; i++) {
-                        bufPtr[i * 2] = this->quadBufL1[i] + this->quadBufR1[i];
-                        bufPtr[i * 2 + 1] = this->quadBufL2[i] + this->quadBufR2[i];
+
+                    // Park finished fade-out state in atomic retired slot (zero RT free!)
+                    if (this->fadePos >= this->fadeLen) {
+                        RetireOnRt(fadingOutState);
                     }
                 } else {
-                    if (source != dest) {
-                        memcpy(bufPtr, srcPtr, n * 2 * sizeof(float));
-                    }
-                    activeState->ch1.ConvolveInterleaved(bufPtr, 0, n);
-                    activeState->ch2.ConvolveInterleaved(bufPtr, 1, n);
+                    ProcessKernelChunk(*activeState, srcPtr, bufPtr, n);
                 }
 
-                if (this->isValidCrossChannel) {
-                    const float cc = this->crossChannel;
+                if (this->isValidCrossChannel.load(std::memory_order_relaxed)) {
+                    const double cc = this->crossChannel.load(std::memory_order_relaxed);
                     for (uint32_t i = 0; i < n; i++) {
-                        const float L = bufPtr[i * 2];
-                        const float R = bufPtr[i * 2 + 1];
-                        bufPtr[i * 2] = L + cc * (R - L);
-                        bufPtr[i * 2 + 1] = R + cc * (L - R);
+                        const double L = bufPtr[static_cast<size_t>(i) * 2u];
+                        const double R = bufPtr[static_cast<size_t>(i) * 2u + 1u];
+                        bufPtr[static_cast<size_t>(i) * 2u] = L + cc * (R - L);
+                        bufPtr[static_cast<size_t>(i) * 2u + 1u] = R + cc * (L - R);
                     }
                 }
 
                 if (applyGain) {
                     for (uint32_t i = 0; i < n; i++) {
                         this->smoothedGain += gainSmoothCoeff * (targetGain - this->smoothedGain);
-                        bufPtr[i * 2] *= this->smoothedGain;
-                        bufPtr[i * 2 + 1] *= this->smoothedGain;
+                        bufPtr[static_cast<size_t>(i) * 2u] *= this->smoothedGain;
+                        bufPtr[static_cast<size_t>(i) * 2u + 1u] *= this->smoothedGain;
                     }
                 }
             }
@@ -372,49 +549,55 @@ uint32_t Convolver::Process(float *source, float *dest, uint32_t frameSize) {
         }
     }
 
-    if (source != dest && frameSize > 0) {
-        memcpy(dest, source, frameSize * 2 * sizeof(float));
+    if (source != dest && frameSize > 0u) {
+        memcpy(dest, source, static_cast<size_t>(frameSize) * 2u * sizeof(double));
     }
     return frameSize;
 }
 
 void Convolver::Reset() {
-    std::lock_guard<std::mutex> g(swapMutex);
+    ApplyPendingSwapOnRt();
     if (activeState) {
         activeState->ResetState();
     }
-    this->smoothedGain = this->outputGain;
+    this->fadePos = this->fadeLen;
+    RetireOnRt(fadingOutState);
+    this->smoothedGain = this->outputGain.load(std::memory_order_relaxed);
 }
 
 void Convolver::SetCrossChannel(float cc) {
-    if (cc <= 0.0f) {
-        this->isValidCrossChannel = false;
-        this->crossChannel = 0.0f;
+    if (!std::isfinite(cc) || cc <= 0.0f) {
+        this->isValidCrossChannel.store(false, std::memory_order_relaxed);
+        this->crossChannel.store(0.0, std::memory_order_relaxed);
         return;
     }
     if (cc > 1.0f) {
         cc = 1.0f;
     }
-    this->crossChannel = cc;
-    this->isValidCrossChannel = true;
+    this->crossChannel.store(static_cast<double>(cc), std::memory_order_relaxed);
+    this->isValidCrossChannel.store(true, std::memory_order_relaxed);
 }
 
 void Convolver::SetGainDb(float gainDb) {
+    if (!std::isfinite(gainDb)) gainDb = 0.0f;
     if (gainDb < -24.0f) gainDb = -24.0f;
     if (gainDb > 12.0f) gainDb = 12.0f;
-    this->outputGain = std::pow(10.0f, gainDb / 20.0f);
+    this->outputGain.store(std::pow(10.0, static_cast<double>(gainDb) / 20.0), std::memory_order_relaxed);
 }
 
 void Convolver::SetEnable(bool enabled) {
-    if (this->enable != enabled) {
-        this->enable = enabled;
+    const bool prev = this->enable.exchange(enabled, std::memory_order_acq_rel);
+    if (prev != enabled) {
         Reset();
     }
 }
 
 void Convolver::SetKernel(const char *path) {
     if (path == nullptr || strlen(path) == 0) return;
-    if (strcmp(path, this->kernelFilePath) == 0) return;
+    {
+        std::lock_guard<std::mutex> g(writerMutex);
+        if (strcmp(path, this->kernelFilePath) == 0) return;
+    }
 
     WavData wav;
     if (!ReadWavFile(path, &wav)) {
@@ -426,18 +609,21 @@ void Convolver::SetKernel(const char *path) {
     delete[] wav.samples;
 
     if (ok) {
-        std::lock_guard<std::mutex> g(swapMutex);
-        strncpy(this->kernelFilePath, path, sizeof(this->kernelFilePath) - 1);
-        this->kernelFilePath[sizeof(this->kernelFilePath) - 1] = '\0';
-        this->kernelId = 0;
+        std::lock_guard<std::mutex> g(writerMutex);
+        const size_t pathLen = strlen(path);
+        const size_t copyLen =
+            (pathLen < sizeof(this->kernelFilePath) - 1) ? pathLen : (sizeof(this->kernelFilePath) - 1);
+        memcpy(this->kernelFilePath, path, copyLen);
+        this->kernelFilePath[copyLen] = '\0';
+        this->kernelId.store(0u, std::memory_order_release);
     } else {
         UnloadKernel();
     }
 }
 
 void Convolver::SetKernel(float *buf, uint32_t len) {
-    if (buf == nullptr || len < 16) return;
-    LoadKernelDirect(buf, len, 1, 0);
+    if (buf == nullptr || len < 16u) return;
+    LoadKernelDirect(buf, len, 1u, 0u);
 }
 
 void Convolver::SetKernelBuffer(uint32_t /*param_1*/, float *buf, uint32_t len) {
@@ -448,23 +634,22 @@ void Convolver::SetKernelBuffer(uint32_t /*param_1*/, float *buf, uint32_t len) 
         (this->currentSize < this->expectedSize) ? (this->expectedSize - this->currentSize) : 0;
     const uint32_t toCopy = std::min(len, remaining);
     if (toCopy == 0) return;
-
-    memcpy(this->kernelBuffer + this->currentSize, buf, toCopy * sizeof(float));
+    memcpy(this->kernelBuffer + this->currentSize, buf, static_cast<size_t>(toCopy) * sizeof(float));
     this->currentSize += toCopy;
 }
 
-void Convolver::SetKernelStereo(float *ch1, float *ch2, uint32_t len) {
-    if (ch1 == nullptr || ch2 == nullptr || len < 16) return;
-    std::vector<float> interleaved(len * 2);
-    for (uint32_t i = 0; i < len; ++i) {
-        interleaved[i * 2] = ch1[i];
-        interleaved[i * 2 + 1] = ch2[i];
+void Convolver::SetKernelStereo(float *left, float *right, uint32_t len) {
+    if (left == nullptr || right == nullptr || len < 16u || len > kMaxConvolverFrames) return;
+    std::vector<double> interleaved(static_cast<size_t>(len) * 2u);
+    for (size_t i = 0; i < len; ++i) {
+        interleaved[i * 2u] = static_cast<double>(left[i]);
+        interleaved[i * 2u + 1u] = static_cast<double>(right[i]);
     }
-    LoadKernelDirect(interleaved.data(), len, 2, 0);
+    LoadKernelDirectDouble(interleaved.data(), len, 2u, 0u);
 }
 
 void Convolver::SetSamplingRate(uint32_t sr) {
-    if (this->samplingRate != sr) {
-        this->samplingRate = sr;
+    if (sr >= 8000u && sr <= 768000u) {
+        this->samplingRate.store(sr, std::memory_order_release);
     }
 }

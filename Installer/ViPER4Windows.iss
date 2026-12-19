@@ -1,5 +1,5 @@
 #define MyAppName "ViPER4Windows"
-#define MyAppVersion "2.0.2"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
 
@@ -9,11 +9,11 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-AppPublisherURL=https://github.com/ViPER4Windows
-AppSupportURL=https://github.com/ViPER4Windows
-AppUpdatesURL=https://github.com/ViPER4Windows
-VersionInfoVersion=2.0.2.0
-VersionInfoProductVersion=2.0.2.0
+AppPublisherURL=https://github.com/br0kenman/ViPER4Windows
+AppSupportURL=https://github.com/br0kenman/ViPER4Windows
+AppUpdatesURL=https://github.com/br0kenman/ViPER4Windows
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoProductVersion={#MyAppVersion}.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription=ViPER4Windows Audio Mastering Workstation Setup
@@ -336,7 +336,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     RegisterAPODriver();
-    // Restart Windows Audio so audiodg.exe loads the new v2.0.2 APO DLL immediately.
+    // Restart Windows Audio so audiodg.exe loads the new v2.1.0 APO DLL immediately.
     StartAudioService();
   end;
 end;

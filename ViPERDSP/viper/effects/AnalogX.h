@@ -9,7 +9,7 @@ class AnalogX {
 public:
     AnalogX();
 
-    void Process(float *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetEnable(bool enable);
     void SetProcessingModel(int processingModel);

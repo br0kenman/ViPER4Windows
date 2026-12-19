@@ -3,23 +3,23 @@
 #include <cmath>
 
 static const float DEFAULT_FETCOMP_PARAMETERS[] = {
-    1.000000,
-    0.000000,
-    0.000000,
-    0.000000,
-    1.000000,
-    0.000000,
-    1.000000,
-    0.514679,
-    1.000000,
-    0.384311,
-    1.000000,
-    0.500000,
-    0.879450,
-    0.884311,
-    0.615689,
-    0.660964,
-    1.000000
+    1.000000f,
+    0.000000f,
+    0.000000f,
+    0.000000f,
+    1.000000f,
+    0.000000f,
+    1.000000f,
+    0.514679f,
+    1.000000f,
+    0.384311f,
+    1.000000f,
+    0.500000f,
+    0.879450f,
+    0.884311f,
+    0.615689f,
+    0.660964f,
+    1.000000f
 };
 
 static double calculate_exp_something(double param_1, double param_2) {
@@ -52,12 +52,12 @@ float FETCompressor::GetMeter(int param_1) {
     }
 
     if (this->enable) {
-        float tmp = (6.907755 - this->attackSmoothGR) / 6.907755;
+        double tmp = (6.907755 - this->attackSmoothGR) / 6.907755;
         if (tmp < 1.0) {
             if (tmp < 0.0) {
                 tmp = 0.0;
             }
-            return tmp;
+            return static_cast<float>(tmp);
         }
     }
 
@@ -75,18 +75,18 @@ float FETCompressor::GetParameterDefault(FETCompressor::Parameter parameter) {
     return 0.0;
 }
 
-void FETCompressor::Process(float *samples, uint32_t size) {
+void FETCompressor::Process(double *samples, uint32_t size) {
     if (!this->enable || size == 0) return;
 
     for (uint32_t i = 0; i < size * 2; i += 2) {
-        double inL = abs(samples[i]);
-        double inR = abs(samples[i + 1]);
-        double in = std::fmax(inL, inR);
+        const double inL = std::fabs(samples[i]);
+        const double inR = std::fabs(samples[i + 1]);
+        const double in = std::fmax(inL, inR);
 
-        double out = ProcessSidechain(in);
+        const double out = ProcessSidechain(in);
         if (this->enable) {
-            samples[i] *= (float) out;
-            samples[i + 1] *= (float) out;
+            samples[i] *= out;
+            samples[i + 1] *= out;
         }
 
         this->smoothedThreshold =
@@ -99,124 +99,123 @@ void FETCompressor::Process(float *samples, uint32_t size) {
 
 double FETCompressor::ProcessSidechain(double in) {
     double in2 = in * in;
-    if (in2 < 0.000001) {
-        in2 = 0.000001;
+    if (in2 < 1e-12) {
+        in2 = 1e-12;
     }
 
-    float attackCoeff = this->attack2;
-    float releaseCoeff = this->release2;
-    float adaptiveAttackTime = this->attack1;
+    double attackCoeff = this->attack2;
+    double releaseCoeff = this->release2;
+    double adaptiveAttackTime = this->attack1;
 
-    float runningPeak =
-        this->runningPeak + this->crest2 * ((float) in2 - this->runningPeak);
-    float runningRMS = this->runningRMS + this->crest2 * ((float) in2 - this->runningRMS);
+    const double runningPeak =
+        this->runningPeak + this->crest2 * (in2 - this->runningPeak);
+    const double runningRMS =
+        this->runningRMS + this->crest2 * (in2 - this->runningRMS);
 
-    if ((float) in2 < runningPeak) {
+    if (in2 < runningPeak) {
         in2 = runningPeak;
     }
 
     this->runningRMS = runningRMS;
-    this->runningPeak = (float) in2;
+    this->runningPeak = in2;
 
-    float crestRatio = (float) in2 / runningRMS;
+    const double crestRatio = in2 / runningRMS;
 
     if (this->autoAttack) {
-        adaptiveAttackTime = 2.0f * this->maxAttack / crestRatio;
-        if (adaptiveAttackTime <= 0.0f) {
-            attackCoeff = 1.0f;
+        adaptiveAttackTime = 2.0 * this->maxAttack / crestRatio;
+        if (adaptiveAttackTime <= 0.0) {
+            attackCoeff = 1.0;
         } else {
-            attackCoeff =
-                (float) calculate_exp_something(this->samplingRate, adaptiveAttackTime);
+            attackCoeff = calculate_exp_something(this->samplingRate, adaptiveAttackTime);
         }
     }
 
     if (this->autoRelease) {
-        float adaptiveReleaseTime =
-            2.0f * this->maxRelease / crestRatio - adaptiveAttackTime;
-        if (adaptiveReleaseTime <= 0.0f) {
-            releaseCoeff = 1.0f;
+        const double adaptiveReleaseTime =
+            2.0 * this->maxRelease / crestRatio - adaptiveAttackTime;
+        if (adaptiveReleaseTime <= 0.0) {
+            releaseCoeff = 1.0;
         } else {
-            releaseCoeff =
-                (float) calculate_exp_something(this->samplingRate, adaptiveReleaseTime);
+            releaseCoeff = calculate_exp_something(this->samplingRate, adaptiveReleaseTime);
         }
     }
 
-    float logInput = logf(in >= 0.000001f ? (float) in : 0.000001f);
+    const double logInput = std::log(in >= 1e-6 ? in : 1e-6);
 
-    float diff = logInput - this->smoothedThreshold;
-    float ratioMul;
-    float halfThreshGR;
-    float halfKnee;
-    float kneeWidth;
+    const double diff = logInput - this->smoothedThreshold;
+    double ratioMul;
+    double halfThreshGR;
+    double halfKnee;
+    double kneeWidth;
 
     if (!this->autoKnee) {
-        float negRatio = -this->ratio;
+        const double negRatio = -this->ratio;
         kneeWidth = this->knee;
-        halfThreshGR = this->smoothedThreshold * negRatio * 0.5f;
-        halfKnee = kneeWidth * 0.5f;
+        halfThreshGR = this->smoothedThreshold * negRatio * 0.5;
+        halfKnee = kneeWidth * 0.5;
         ratioMul = negRatio;
     } else {
-        halfThreshGR = this->smoothedThreshold * 0.5f;
-        float kneeBase = this->adaptiveGainState + halfThreshGR;
+        halfThreshGR = this->smoothedThreshold * 0.5;
+        const double kneeBase = this->adaptiveGainState + halfThreshGR;
         kneeWidth = -(kneeBase * this->kneeMulti);
-        if (kneeWidth <= 0.0f) {
-            ratioMul = 1.0f;
-            halfKnee = 0.0f;
-            kneeWidth = 0.0f;
+        if (kneeWidth <= 0.0) {
+            ratioMul = 1.0;
+            halfKnee = 0.0;
+            kneeWidth = 0.0;
         } else {
-            ratioMul = 1.0f;
-            halfKnee = kneeWidth * 0.5f;
+            ratioMul = 1.0;
+            halfKnee = kneeWidth * 0.5;
         }
     }
 
-    float gainReduction;
+    double gainReduction;
     if (diff >= halfKnee) {
         gainReduction = diff;
-    } else if (diff <= -(kneeWidth * 0.5f)) {
-        gainReduction = 0.0f;
+    } else if (diff <= -(kneeWidth * 0.5)) {
+        gainReduction = 0.0;
     } else {
-        float doubled = kneeWidth * 2.0f;
-        float shifted = diff + halfKnee;
+        const double doubled = kneeWidth * 2.0;
+        const double shifted = diff + halfKnee;
         gainReduction = (shifted * shifted) / doubled;
     }
 
     gainReduction *= ratioMul;
 
-    float relSmoothed =
+    const double relSmoothed =
         this->releaseSmoothGR + (gainReduction - this->releaseSmoothGR) * releaseCoeff;
     if (gainReduction <= relSmoothed) {
         gainReduction = relSmoothed;
     }
 
-    float atkDiff = gainReduction - this->attackSmoothGR;
+    const double atkDiff = gainReduction - this->attackSmoothGR;
     this->releaseSmoothGR = gainReduction;
-    float smoothedGR = this->attackSmoothGR + atkDiff * attackCoeff;
+    const double smoothedGR = this->attackSmoothGR + atkDiff * attackCoeff;
 
-    float negSmoothedGR = -smoothedGR;
-    float adaptTarget = negSmoothedGR - halfThreshGR - this->adaptiveGainState;
+    const double negSmoothedGR = -smoothedGR;
+    const double adaptTarget = negSmoothedGR - halfThreshGR - this->adaptiveGainState;
     this->attackSmoothGR = smoothedGR;
 
     this->adaptiveGainState = this->adaptiveGainState + adaptTarget * this->adapt2;
 
     if (this->autoGain) {
         if (!this->noClip) {
-            float makeupGain = this->adaptiveGainState + halfThreshGR;
-            return exp(negSmoothedGR - makeupGain);
+            const double makeupGain = this->adaptiveGainState + halfThreshGR;
+            return std::exp(negSmoothedGR - makeupGain);
         } else {
-            float outputLevel = logInput - smoothedGR;
-            float makeupGain = halfThreshGR + this->adaptiveGainState;
-            float check = outputLevel - makeupGain;
-            if (check > 0.0011512704f) {
+            double outputLevel = logInput - smoothedGR;
+            double makeupGain = halfThreshGR + this->adaptiveGainState;
+            const double check = outputLevel - makeupGain;
+            if (check > 0.0011512704) {
                 outputLevel = outputLevel - halfThreshGR;
-                outputLevel = outputLevel + 0.0011512704f;
+                outputLevel = outputLevel + 0.0011512704;
                 makeupGain = outputLevel + halfThreshGR;
                 this->adaptiveGainState = outputLevel;
             }
-            return exp(negSmoothedGR - makeupGain);
+            return std::exp(negSmoothedGR - makeupGain);
         }
     }
 
-    return exp(this->smoothedGain - smoothedGR);
+    return std::exp(this->smoothedGain - smoothedGR);
 }
 
 void FETCompressor::Reset() {

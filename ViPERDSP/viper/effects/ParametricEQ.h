@@ -1,7 +1,7 @@
 #pragma once
 
+#include "../utils/DoubleFft.h"
 #include "../utils/MultiBiquad.h"
-#include "../utils/pffft.h"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -24,7 +24,7 @@ public:
     enum PhaseMode : uint32_t {
         PHASE_ZERO_LATENCY = 0, // Classic Minimum-Phase IIR (0 latency)
         PHASE_NATURAL_2X = 1,   // 2x Oversampled Natural-Phase (zero Nyquist cramping!)
-        PHASE_LINEAR_FIR = 2,   // Zero-Phase Symmetric Linear-Phase FIR (1024-tap OLA)
+        PHASE_LINEAR_FIR = 2,   // Zero-Phase Symmetric 64-bit Linear-Phase FIR (1024-tap OLA)
     };
 
     enum SlopeMode : uint8_t {
@@ -50,7 +50,7 @@ public:
     ParametricEQ();
     ~ParametricEQ();
 
-    void Process(float *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetEnable(bool enable);
     void SetSamplingRate(uint32_t samplingRate);
@@ -62,19 +62,22 @@ public:
     void SetBandSlope(uint32_t band, uint8_t slope);
     void SetPhaseMode(uint32_t mode);
     void SetProMasteringOptions(int32_t gainScalePct, bool autoGainEnabled, bool invertCurve);
+    void BeginBatchUpdate();
+    void EndBatchUpdate();
 
     bool GetBandConfig(uint32_t band, BandConfig &outConfig) const;
     uint32_t GetBandCount() const { return bandCount; }
     PhaseMode GetPhaseMode() const { return phaseMode; }
-    float GetAutoGainDb() const { return autoGainDb; }
+    float GetAutoGainDb() const { return static_cast<float>(autoGainDb); }
 
 private:
     void RefreshBand(uint32_t band);
     void RefreshAllBands();
     void RecomputeAutoGain();
-    void ProcessMinimumPhase(float *samples, uint32_t size);
-    void ProcessNaturalPhase2x(float *samples, uint32_t size);
-    void ProcessLinearPhaseFir(float *samples, uint32_t size);
+    void ProcessMinimumPhase(double *samples, uint32_t size);
+    void ProcessNaturalPhase2x(double *samples, uint32_t size);
+    void ProcessLinearPhaseFir(double *samples, uint32_t size);
+    void MarkFirDirtyAndRebuildIfActive();
     void RebuildLinearPhaseKernels();
 
     bool enable;
@@ -84,9 +87,9 @@ private:
     int32_t gainScalePct;
     bool autoGainEnabled;
     bool invertCurve;
-    float autoGainDb;
-    float autoGainTargetLinear;
-    float autoGainCurrentLinear;
+    double autoGainDb;
+    double autoGainTargetLinear;
+    double autoGainCurrentLinear;
 
     std::array<BandConfig, MAX_BANDS> configs;
     std::array<std::array<MultiBiquad, MAX_STAGES>, MAX_BANDS> biquadsL;
@@ -98,22 +101,37 @@ private:
     std::array<double, 15> upHistL{}, upHistR{};
     std::array<double, 15> dnHistL{}, dnHistR{};
 
-    // Linear-Phase FIR (1024-tap symmetric zero-phase kernel, 2048-pt FFT overlap-add)
-    static constexpr uint32_t kFirTaps = 1024;
-    static constexpr uint32_t kFftSize = 2048;
+    // 64-bit Linear-Phase FIR (1024-tap symmetric zero-phase, 2048-pt DoubleFft OLA)
+    // Uses a fused 2x2 frequency-domain matrix [H_LL, H_LR; H_RL, H_RR] so Mid/Side
+    // linear-phase bands run with exact overlap-add, half the FFTs, and zero RT allocs.
+    static constexpr uint32_t kFirTaps = 1024u;
+    static constexpr uint32_t kFftSize = 2048u;
+    static constexpr uint32_t kFreqBins = (kFftSize >> 1) + 1u; // 1025
+    static constexpr uint32_t kOutQueueSize = 2048u;
+
     bool firDirty;
-    PFFFT_Setup *firFftSetup;
-    float *firBufA;
-    float *firBufB;
-    float *firWork;
-    std::vector<float> firKernelSpecL;
-    std::vector<float> firKernelSpecR;
-    std::vector<float> firKernelSpecMid;
-    std::vector<float> firKernelSpecSide;
-    bool firHasMidSide;
-    std::vector<float> firInRingL, firInRingR;
-    std::vector<float> firOverlapL, firOverlapR;
-    std::vector<float> firOutQueueL, firOutQueueR;
+    bool batchUpdating = false;
+    bool firHasCrossTerms;
+    DoubleFft firFft;
+
+    // Preallocated planar 64-bit spectra for the 2x2 linear-phase kernel matrix
+    std::array<double, kFreqBins> firSpecLLRe{}, firSpecLLIm{};
+    std::array<double, kFreqBins> firSpecLRRe{}, firSpecLRIm{};
+    std::array<double, kFreqBins> firSpecRLRe{}, firSpecRLIm{};
+    std::array<double, kFreqBins> firSpecRRRe{}, firSpecRRIm{};
+
+    // Preallocated RT scratch & OLA buffers (zero malloc in ProcessLinearPhaseFir)
+    std::array<double, kFftSize> firTimeScratch{};
+    std::array<double, kFftSize> firOutLScratch{};
+    std::array<double, kFftSize> firOutRScratch{};
+    std::array<double, kFreqBins> firInSpecLRe{}, firInSpecLIm{};
+    std::array<double, kFreqBins> firInSpecRRe{}, firInSpecRIm{};
+    std::array<double, kFreqBins> firAccLRe{}, firAccLIm{};
+    std::array<double, kFreqBins> firAccRRe{}, firAccRIm{};
+
+    std::array<double, kFirTaps> firInRingL{}, firInRingR{};
+    std::array<double, kFirTaps> firOverlapL{}, firOverlapR{};
+    std::array<double, kOutQueueSize> firOutQueueL{}, firOutQueueR{};
     uint32_t firInPos;
     uint32_t firOutReadPos;
     uint32_t firOutCount;

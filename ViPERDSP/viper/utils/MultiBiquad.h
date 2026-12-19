@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 
 class MultiBiquad {
 public:
@@ -23,12 +26,58 @@ public:
     void ClearState();
     void SanitizeState();
     double ProcessSample(double sample);
+
+    // Inline SSE2 2-channel 64-bit stereo biquad step for paired L/R filters
+    // sharing identical coefficients (zero indirect dispatch overhead).
+    static inline void ProcessStereoPair(
+        MultiBiquad &l, MultiBiquad &r, double &sL, double &sR
+    ) noexcept {
+#if defined(_M_X64) || defined(__x86_64__)
+        const __m128d x = _mm_set_pd(sR, sL);
+        const __m128d x1v = _mm_set_pd(r.x1, l.x1);
+        const __m128d x2v = _mm_set_pd(r.x2, l.x2);
+        const __m128d y1v = _mm_set_pd(r.y1, l.y1);
+        const __m128d y2v = _mm_set_pd(r.y2, l.y2);
+
+        const __m128d out = _mm_add_pd(
+            _mm_add_pd(
+                _mm_mul_pd(x, _mm_set1_pd(l.b0)),
+                _mm_add_pd(
+                    _mm_mul_pd(x1v, _mm_set1_pd(l.b1)),
+                    _mm_mul_pd(x2v, _mm_set1_pd(l.b2))
+                )
+            ),
+            _mm_add_pd(
+                _mm_mul_pd(y1v, _mm_set1_pd(l.a1)),
+                _mm_mul_pd(y2v, _mm_set1_pd(l.a2))
+            )
+        );
+
+        l.x2 = l.x1;
+        l.x1 = sL;
+        r.x2 = r.x1;
+        r.x1 = sR;
+
+        alignas(16) double res[2];
+        _mm_store_pd(res, out);
+        l.y2 = l.y1;
+        l.y1 = res[0];
+        r.y2 = r.y1;
+        r.y1 = res[1];
+        sL = res[0];
+        sR = res[1];
+#else
+        sL = l.ProcessSample(sL);
+        sR = r.ProcessSample(sR);
+#endif
+    }
+
     void RefreshFilter(
         FilterType type,
-        float gainAmp,
-        float frequency,
+        double gainAmp,
+        double frequency,
         uint32_t samplingRate,
-        float qFactor,
+        double qFactor,
         bool param_7
     );
 

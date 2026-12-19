@@ -5,11 +5,14 @@
 #include "ViPER4WindowsAPO.h"
 #include "ViPERLog.h"
 
+#include <array>
 #include <avrt.h>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
+#endif
 #include <sddl.h>
 #include <string>
 
@@ -17,25 +20,48 @@
 #include "include/log.h"
 #include "viper/ViPER.h"
 #include "viper/utils/LanczosResampler.h"
+#include "viper/utils/simd/SimdDouble.h"
 
 namespace {
 
-uint32_t CalcBulkCrc32(const uint8_t *data, uint32_t length) {
-    static uint32_t table[256] = {};
-    static bool tableReady = false;
-    if (!tableReady) {
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) {
-                c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-            }
-            table[i] = c;
-        }
-        tableReady = true;
+// Scoped MXCSR FTZ/DAZ guard: prevents subnormal stalls inside our DSP chain
+// while restoring the audiodg.exe thread's original MXCSR before returning to
+// Windows or any sibling/OEM APOs.
+struct ScopedFtzDazGuard {
+#if defined(_M_X64) || defined(__x86_64__)
+    unsigned int prevMxcsr;
+    ScopedFtzDazGuard() noexcept : prevMxcsr(_mm_getcsr()) {
+        _mm_setcsr(prevMxcsr | 0x8040u);
     }
+    ~ScopedFtzDazGuard() noexcept {
+        _mm_setcsr(prevMxcsr);
+    }
+#else
+    ScopedFtzDazGuard() noexcept = default;
+    ~ScopedFtzDazGuard() noexcept = default;
+#endif
+    ScopedFtzDazGuard(const ScopedFtzDazGuard &) = delete;
+    ScopedFtzDazGuard &operator=(const ScopedFtzDazGuard &) = delete;
+};
+
+constexpr std::array<uint32_t, 256> MakeCrc32Table() noexcept {
+    std::array<uint32_t, 256> table{};
+    for (uint32_t i = 0; i < 256; ++i) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; ++k) {
+            c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        }
+        table[i] = c;
+    }
+    return table;
+}
+
+constexpr std::array<uint32_t, 256> kBulkCrc32Table = MakeCrc32Table();
+
+uint32_t CalcBulkCrc32(const uint8_t *data, size_t length) noexcept {
     uint32_t crc = 0xFFFFFFFFu;
-    for (uint32_t i = 0; i < length; ++i) {
-        crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
+    for (size_t i = 0; i < length; ++i) {
+        crc = kBulkCrc32Table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
     }
     return ~crc;
 }
@@ -514,13 +540,16 @@ STDMETHODIMP CViPER4WindowsMFX::LockForProcess(
         mLastSequence.store(0, std::memory_order_release);
         mLastBulkSlotSeq[VIPER_BULK_SLOT_ARB_EQ].store(0, std::memory_order_release);
         mLastBulkSlotSeq[VIPER_BULK_SLOT_CONVOLVER].store(0, std::memory_order_release);
-        // The engine is stereo; mono endpoints are expanded to L/R pairs, so
-        // always reserve at least two channels worth of samples.
-        mProcessBuffer.resize(mMaxFrames * (mChannelCount >= 2 ? mChannelCount : 2u));
+        // Preallocate all DSP scratch & 64-bit stereo bus buffers off-RT
+        // (guaranteed >= 4096 frames so APOProcess never allocates on the RT thread).
+        const uint32_t preallocFrames = (mMaxFrames > 4096u) ? mMaxFrames : 4096u;
+        mEngine->PrepareForMaxFrames(preallocFrames);
+        mProcessBuffer.resize(static_cast<size_t>(preallocFrames) * 2u, 0.0);
         ViPERLog(
-            "[ViPER] Engine configured: rate=%u buffer=%zu\n",
+            "[ViPER] Engine configured: rate=%u 64-bit buffer=%zu simd=%s\n",
             mSampleRate,
-            mProcessBuffer.size()
+            mProcessBuffer.size(),
+            SimdDouble::SimdTierName(SimdDouble::DetectSimdTier())
         );
     }
 
@@ -558,13 +587,6 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
     UINT32 u32NumOutputConnections,
     APO_CONNECTION_PROPERTY** ppOutputConnections)
 {
-    // Flush-to-zero / denormals-are-zero: reverb comb and biquad tails decay
-    // into denormals during silence, costing ~40-100x normal FLOP time in
-    // audiodg. MXCSR is per-thread, so set it on every callback (two cheap
-    // instructions).
-    _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
-    _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
-
     if (u32NumInputConnections == 0 || u32NumOutputConnections == 0
         || ppInputConnections == nullptr || ppOutputConnections == nullptr
         || ppInputConnections[0] == nullptr || ppOutputConnections[0] == nullptr) {
@@ -620,110 +642,103 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
                 break;
             }
 
+            const size_t totalBytes =
+                static_cast<size_t>(frameCount) * static_cast<size_t>(mChannelCount) * sizeof(float);
             if (ppInputConnections[0]->u32BufferFlags == BUFFER_SILENT) {
                 if (pInput) {
-                    memset(pInput, 0, frameCount * mChannelCount * sizeof(float));
+                    memset(pInput, 0, totalBytes);
                 }
                 if (pOutput != pInput) {
-                    memset(pOutput, 0, frameCount * mChannelCount * sizeof(float));
+                    memset(pOutput, 0, totalBytes);
                 }
             } else if (!mChildRT && pInput && pOutput != pInput) {
-                memcpy(pOutput, pInput, frameCount * mChannelCount * sizeof(float));
+                memcpy(pOutput, pInput, totalBytes);
             }
 
             bool masterOn = mMasterEnabled.load(std::memory_order_relaxed);
-            if (mEngine && frameCount > 0 && masterOn) {
-                // Never block the RT thread on mEngineLock: the param-watch
-                // thread can hold it for a long time (preset re-apply,
-                // convolver/EEL kernel builds). If the lock is busy, skip the
-                // engine for this block — pOutput already carries the dry
-                // signal, so this is a momentary bypass, not a glitch.
-                std::unique_lock<std::mutex> engineGuard(mEngineLock, std::try_to_lock);
-                if (!engineGuard.owns_lock()) {
-                    mEngine->RecordRtLockSkip();
-                } else {
-                    if (mChannelCount == 2) {
-                        UINT32 totalSamples = frameCount * mChannelCount;
-                        if (mProcessBuffer.size() < totalSamples) {
-                            mProcessBuffer.resize(totalSamples);
-                        }
-                        memcpy(
-                            mProcessBuffer.data(), pOutput, totalSamples * sizeof(float)
-                        );
-#ifdef _DEBUG
-                        float beforeSample = mProcessBuffer[0];
-#endif
-                        mEngine->process(mProcessBuffer, frameCount);
-#ifdef _DEBUG
-                        // ViPERLog does file I/O — never on the RT thread in release.
-                        float afterSample = mProcessBuffer[0];
-                        if (apoProcessCount < 15) {
-                            ViPERLog(
-                                "[ViPER] Engine: before=%.6f after=%.6f delta=%.6f scale=%.3f\n",
-                                beforeSample,
-                                afterSample,
-                                afterSample - beforeSample,
-                                (beforeSample != 0.0f) ? afterSample / beforeSample : 0.0f
-                            );
-                        }
-#endif
-                        memcpy(
-                            pOutput, mProcessBuffer.data(), totalSamples * sizeof(float)
-                        );
-                    } else if (mChannelCount == 1) {
-                        // Mono endpoint: duplicate the sample into L/R for the
-                        // stereo engine, then write back the left channel only.
-                        // Indexing pOutput[i + 1] here would read/write one
-                        // float past the valid frame region.
-                        if (mProcessBuffer.size() < frameCount * 2) {
-                            mProcessBuffer.resize(frameCount * 2);
-                        }
-                        for (UINT32 i = 0; i < frameCount; i++) {
-                            mProcessBuffer[i * 2] = pOutput[i];
-                            mProcessBuffer[i * 2 + 1] = pOutput[i];
-                        }
-                        mEngine->process(mProcessBuffer, frameCount);
-                        for (UINT32 i = 0; i < frameCount; i++) {
-                            pOutput[i] = mProcessBuffer[i * 2];
-                        }
-                    } else {
-                        if (mProcessBuffer.size() < frameCount * 2) {
-                            mProcessBuffer.resize(frameCount * 2);
-                        }
-                        for (UINT32 i = 0; i < frameCount; i++) {
-                            mProcessBuffer[i * 2] = pOutput[i * mChannelCount];
-                            mProcessBuffer[i * 2 + 1] = pOutput[i * mChannelCount + 1];
-                        }
-                        mEngine->process(mProcessBuffer, frameCount);
-                        for (UINT32 i = 0; i < frameCount; i++) {
-                            pOutput[i * mChannelCount] = mProcessBuffer[i * 2];
-                            pOutput[i * mChannelCount + 1] = mProcessBuffer[i * 2 + 1];
+            {
+                // Scoped MXCSR FTZ/DAZ strictly around our 64-bit DSP + telemetry
+                // (after mChildRT->APOProcess, restored cleanly before return).
+                ScopedFtzDazGuard mxcsrGuard;
+
+                if (mEngine && frameCount > 0 && masterOn) {
+                    // Never block the RT thread on mEngineLock: if busy, skip
+                    // DSP for this block (pOutput already carries dry signal).
+                    std::unique_lock<std::mutex> engineGuard(mEngineLock, std::try_to_lock);
+                    if (!engineGuard.owns_lock()) {
+                        mEngine->RecordRtLockSkip();
+                    } else if (mProcessBuffer.size() >= 2u) {
+                        // Process in preallocated chunks so APOProcess NEVER
+                        // calls mProcessBuffer.resize() on the RT thread.
+                        const UINT32 chunkCap = static_cast<UINT32>(mProcessBuffer.size() / 2u);
+                        UINT32 doneFrames = 0;
+                        while (doneFrames < frameCount) {
+                            const UINT32 chunk = (frameCount - doneFrames < chunkCap)
+                                ? (frameCount - doneFrames)
+                                : chunkCap;
+                            float *chunkOut = pOutput + static_cast<size_t>(doneFrames) * mChannelCount;
+
+                            if (mChannelCount == 2) {
+                                const size_t totalSamples = static_cast<size_t>(chunk) * 2u;
+                                SimdDouble::ConvertFloatToDouble(
+                                    mProcessBuffer.data(), chunkOut, totalSamples
+                                );
+                                mEngine->process(mProcessBuffer, chunk);
+                                SimdDouble::ConvertDoubleToFloat(
+                                    chunkOut, mProcessBuffer.data(), totalSamples
+                                );
+                            } else if (mChannelCount == 1) {
+                                for (UINT32 i = 0; i < chunk; i++) {
+                                    const double s = static_cast<double>(chunkOut[i]);
+                                    mProcessBuffer[i * 2] = s;
+                                    mProcessBuffer[i * 2 + 1] = s;
+                                }
+                                mEngine->process(mProcessBuffer, chunk);
+                                for (UINT32 i = 0; i < chunk; i++) {
+                                    chunkOut[i] = static_cast<float>(mProcessBuffer[i * 2]);
+                                }
+                            } else {
+                                for (UINT32 i = 0; i < chunk; i++) {
+                                    mProcessBuffer[i * 2] =
+                                        static_cast<double>(chunkOut[i * mChannelCount]);
+                                    mProcessBuffer[i * 2 + 1] =
+                                        static_cast<double>(chunkOut[i * mChannelCount + 1]);
+                                }
+                                mEngine->process(mProcessBuffer, chunk);
+                                for (UINT32 i = 0; i < chunk; i++) {
+                                    chunkOut[i * mChannelCount] =
+                                        static_cast<float>(mProcessBuffer[i * 2]);
+                                    chunkOut[i * mChannelCount + 1] =
+                                        static_cast<float>(mProcessBuffer[i * 2 + 1]);
+                                }
+                            }
+                            doneFrames += chunk;
                         }
                     }
                 }
-            }
 
-            // Update live wired stream & pipeline telemetry on EVERY packet
-            // (active playback, Master-OFF passthrough, or BUFFER_SILENT).
-            if (mEngine) {
-                const bool isSilentBuf =
-                    (ppInputConnections[0]->u32BufferFlags == BUFFER_SILENT);
-                const bool inPlaceBuf = (pInput == pOutput);
-                constexpr uint32_t kApoFlags = static_cast<uint32_t>(
-                    APO_FLAG_SAMPLESPERFRAME_MUST_MATCH | APO_FLAG_FRAMESPERSECOND_MUST_MATCH
-                    | APO_FLAG_BITSPERSAMPLE_MUST_MATCH | APO_FLAG_INPLACE
-                );
-                mEngine->UpdateStreamTelemetry(
-                    pOutput,
-                    frameCount,
-                    mChannelCount,
-                    mSampleRate,
-                    mMaxFrames,
-                    isSilentBuf,
-                    inPlaceBuf,
-                    masterOn,
-                    kApoFlags
-                );
+                // Update live stream & 64-bit SIMD pipeline telemetry on EVERY packet
+                // (active playback, Master-OFF passthrough, or BUFFER_SILENT).
+                if (mEngine) {
+                    const bool isSilentBuf =
+                        (ppInputConnections[0]->u32BufferFlags == BUFFER_SILENT);
+                    const bool inPlaceBuf = (pInput == pOutput);
+                    constexpr uint32_t kApoFlags = static_cast<uint32_t>(
+                        APO_FLAG_SAMPLESPERFRAME_MUST_MATCH | APO_FLAG_FRAMESPERSECOND_MUST_MATCH
+                        | APO_FLAG_BITSPERSAMPLE_MUST_MATCH | APO_FLAG_INPLACE
+                    );
+                    mEngine->UpdateStreamTelemetry(
+                        pOutput,
+                        frameCount,
+                        mChannelCount,
+                        mSampleRate,
+                        mMaxFrames,
+                        isSilentBuf,
+                        inPlaceBuf,
+                        masterOn,
+                        kApoFlags
+                    );
+                }
             }
 
             ppOutputConnections[0]->u32ValidFrameCount = frameCount;
@@ -1122,6 +1137,18 @@ void CViPER4WindowsMFX::ProcessBulkSlot(
             }
             const uint32_t channels = hdr.arg1;
             const uint32_t frames = hdr.arg2;
+            if ((channels != 1u && channels != 2u && channels != 4u)
+                || frames < 16u || frames > 4u * 1024u * 1024u) {
+                ViPERLogLevel(
+                    "ERROR",
+                    "Convolver",
+                    "Invalid IR geometry (%u ch x %u frames, seq=%u)",
+                    channels,
+                    frames,
+                    seq1
+                );
+                break;
+            }
             const uint64_t expectedBytes =
                 static_cast<uint64_t>(channels) * frames * sizeof(float);
             if (expectedBytes > hdr.dataSize) {
@@ -1139,36 +1166,43 @@ void CViPER4WindowsMFX::ProcessBulkSlot(
             const float *samples = reinterpret_cast<const float *>(localPayload.data());
             uint32_t effectiveFrames = frames;
             uint32_t effectiveCrc = hdr.crc32;
-            std::vector<float> resampledBuf;
+            std::vector<double> resampledDoubleBuf;
             const uint32_t irRate = hdr.arg3;
             const uint32_t hostRate = mActiveSampleRate.load(std::memory_order_acquire);
 
-            // Headless Hi-Res safeguard: if the user switched DAC rate (e.g. 48 -> 192/384 kHz)
-            // while GUI was closed, resample the cached IR in C++ off-lock so Convolver stays
-            // pitch-exact and 0 dB gain-exact automatically!
-            if (irRate >= 8000u && hostRate >= 8000u && irRate != hostRate) {
-                resampledBuf = LanczosResampler::ResampleImpulseInterleaved(
+            // Headless Hi-Res safeguard: resample directly in 64-bit double off-lock
+            // so Convolver stays pitch-exact and 0 dB gain-exact with zero float32 loss!
+            bool ok = false;
+            if (irRate >= 8000u && irRate <= 768000u
+                && hostRate >= 8000u && hostRate <= 768000u
+                && irRate != hostRate) {
+                resampledDoubleBuf = LanczosResampler::ResampleImpulseInterleavedDouble(
                     samples, frames, channels, irRate, hostRate, 1500000u
                 );
-                if (resampledBuf.size() >= static_cast<size_t>(channels) * 16u) {
-                    samples = resampledBuf.data();
-                    effectiveFrames = static_cast<uint32_t>(resampledBuf.size() / channels);
-                    effectiveCrc = 0; // force Convolver to compute fresh CRC for resampled IR
+                if (resampledDoubleBuf.size() >= static_cast<size_t>(channels) * 16u) {
+                    effectiveFrames = static_cast<uint32_t>(resampledDoubleBuf.size() / channels);
                     ViPERLogLevel(
                         "INFO",
                         "Convolver",
-                        "Headless Lanczos-3 IR resample %u -> %u Hz (%u -> %u frames)",
+                        "Headless 64-bit Lanczos-3 IR resample %u -> %u Hz (%u -> %u frames)",
                         irRate,
                         hostRate,
                         frames,
                         effectiveFrames
                     );
+                    ok = mEngine->LoadConvolverKernelDirectDouble(
+                        resampledDoubleBuf.data(), effectiveFrames, channels, 0
+                    );
+                } else {
+                    ok = mEngine->LoadConvolverKernelDirect(
+                        samples, effectiveFrames, channels, effectiveCrc
+                    );
                 }
+            } else {
+                ok = mEngine->LoadConvolverKernelDirect(
+                    samples, effectiveFrames, channels, effectiveCrc
+                );
             }
-
-            // Heavy pffft plan build runs OFF mEngineLock — zero RT audio dropout!
-            const bool ok =
-                mEngine->LoadConvolverKernelDirect(samples, effectiveFrames, channels, effectiveCrc);
             if (ok) {
                 ViPERLogLevel(
                     "INFO",
@@ -1249,12 +1283,13 @@ void CViPER4WindowsMFX::ProcessBulkSlot(
 }
 
 void CViPER4WindowsMFX::ApplyParamsToEngine(const ViPERSharedParams &p) {
-    static unsigned applyCount = 0;
-    if (applyCount < 20) {
+    static std::atomic<unsigned> applyCount{0};
+    const unsigned count = applyCount.fetch_add(1, std::memory_order_relaxed);
+    if (count < 20) {
         ViPERLog(
             "[ViPER] ApplyParamsToEngine #%u: master=%u fxType=%u vol=%u bass=%u "
             "clarity=%u seq=%u\n",
-            applyCount,
+            count,
             p.masterEnabled,
             p.fxType,
             p.outputVolume,
@@ -1263,7 +1298,6 @@ void CViPER4WindowsMFX::ApplyParamsToEngine(const ViPERSharedParams &p) {
             p.sequenceNumber
         );
     }
-    applyCount++;
 
     auto cmd = [this](int param, int v1, int v2 = 0, int v3 = 0, int v4 = 0) {
         mEngine->DispatchCommand(param, v1, v2, v3, v4, 0, nullptr);
@@ -1371,6 +1405,10 @@ void CViPER4WindowsMFX::ApplyParamsToEngine(const ViPERSharedParams &p) {
             p.spectrumExtensionExciter);
     }
 
+    // Batch all ParametricEQ mutations across this snapshot so Linear-Phase
+    // FIR mode rebuilds its 2x2 FFT kernel matrix at most ONCE per ApplyParams!
+    mEngine->parametricEQ.BeginBatchUpdate();
+
     if (VIPER_CHANGED(peqEnabled, peqTypes)) {
         mEngine->parametricEQ.SetEnable(p.peqEnabled != 0);
         mEngine->parametricEQ.SetBandCount(p.peqBandCount);
@@ -1458,6 +1496,8 @@ void CViPER4WindowsMFX::ApplyParamsToEngine(const ViPERSharedParams &p) {
             mEngine->parametricEQ.SetBandSlope(i, proActive ? p.peqBandSlopes[i] : 0u);
         }
     }
+
+    mEngine->parametricEQ.EndBatchUpdate();
 
     if (VIPER_CHANGED(arbEqEnabled, liveprogEnabled)) {
         cmd(PARAM_HP_ARB_EQ_ENABLE, p.arbEqEnabled);

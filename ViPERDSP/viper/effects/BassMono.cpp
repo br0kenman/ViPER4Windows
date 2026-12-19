@@ -55,12 +55,12 @@ void BassMono::RefreshFilters() {
     this->hp2R.RefreshFilter(MultiBiquad::HIGH_PASS, 0.0f, fc, sr, kQ, false);
 }
 
-void BassMono::Process(float *samples, uint32_t size) {
+void BassMono::Process(double *samples, uint32_t size) {
     if (!this->enable || size == 0) return;
 
     for (uint32_t i = 0; i < size * 2; i += 2) {
-        const double l = static_cast<double>(samples[i]);
-        const double r = static_cast<double>(samples[i + 1]);
+        const double l = samples[i];
+        const double r = samples[i + 1];
 
         const double loL = this->lp2L.ProcessSample(this->lp1L.ProcessSample(l));
         const double loR = this->lp2R.ProcessSample(this->lp1R.ProcessSample(r));
@@ -68,7 +68,7 @@ void BassMono::Process(float *samples, uint32_t size) {
         const double hiR = this->hp2R.ProcessSample(this->hp1R.ProcessSample(r));
 
         const double loMono = 0.5 * (loL + loR);
-        samples[i] = static_cast<float>(loMono + hiL);
-        samples[i + 1] = static_cast<float>(loMono + hiR);
+        samples[i] = loMono + hiL;
+        samples[i + 1] = loMono + hiR;
     }
 }

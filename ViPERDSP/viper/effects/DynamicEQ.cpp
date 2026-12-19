@@ -34,7 +34,7 @@ DynamicEQ::DynamicEQ() {
     Reset();
 }
 
-void DynamicEQ::Process(float *samples, uint32_t size) {
+void DynamicEQ::Process(double *samples, uint32_t size) {
     if (!this->enable || this->bandCount == 0 || size == 0) return;
 
     const uint32_t frameCount = size * 2;
@@ -81,8 +81,8 @@ void DynamicEQ::Process(float *samples, uint32_t size) {
             }
 
             for (uint32_t i = blockStart; i < blockEnd; i += 2) {
-                const double sL = static_cast<double>(samples[i]);
-                const double sR = static_cast<double>(samples[i + 1]);
+                const double sL = samples[i];
+                const double sR = samples[i + 1];
 
                 // Per-band frequency-selective sidechain detection
                 const double detL =
@@ -129,8 +129,8 @@ void DynamicEQ::Process(float *samples, uint32_t size) {
                         outL = this->tiltHiL[b].ProcessSample(outL);
                         outR = this->tiltHiR[b].ProcessSample(outR);
                     }
-                    samples[i] = static_cast<float>(outL);
-                    samples[i + 1] = static_cast<float>(outR);
+                    samples[i] = outL;
+                    samples[i + 1] = outR;
                 } else {
                     // Dynamic wet/dry modulation for LP / HP / BP / Notch:
                     // filter stays running continuously (zero zipper noise!)
@@ -140,16 +140,16 @@ void DynamicEQ::Process(float *samples, uint32_t size) {
                     const double mix = smoothedRatio * wetDepth;
                     if (invertPolarity) {
                         // Band Pass with negative gain acts as dynamic band attenuation
-                        samples[i] = static_cast<float>(sL - mix * filtL);
-                        samples[i + 1] = static_cast<float>(sR - mix * filtR);
+                        samples[i] = sL - mix * filtL;
+                        samples[i + 1] = sR - mix * filtR;
                     } else if (ftype == DYN_BAND_PASS) {
                         // Band Pass with positive/zero gain emphasizes the active band
-                        samples[i] = static_cast<float>(sL + mix * filtL);
-                        samples[i + 1] = static_cast<float>(sR + mix * filtR);
+                        samples[i] = sL + mix * filtL;
+                        samples[i + 1] = sR + mix * filtR;
                     } else {
                         // Low Pass, High Pass, Notch: crossfade dry -> filtered
-                        samples[i] = static_cast<float>(sL + mix * (filtL - sL));
-                        samples[i + 1] = static_cast<float>(sR + mix * (filtR - sR));
+                        samples[i] = sL + mix * (filtL - sL);
+                        samples[i + 1] = sR + mix * (filtR - sR);
                     }
                 }
             }

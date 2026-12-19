@@ -10,7 +10,7 @@ class IIRFilter {
 public:
     IIRFilter(uint32_t bands);
 
-    void Process(float *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetBandCount(uint32_t bands);
     void SetBandLevel(uint32_t band, float level);
@@ -26,5 +26,5 @@ private:
     uint32_t bufIndex0;
     uint32_t bufIndex1;
     uint32_t bufIndex2;
-    std::array<float, 31> bandLevelsWithQ;
+    std::array<double, 31> bandLevelsWithQ;
 };

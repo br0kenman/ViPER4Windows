@@ -20,7 +20,7 @@ public:
 
     ViPERBass();
 
-    void Process(float *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetBassFactor(float bassFactor);
     void SetEnable(bool enable);
@@ -37,13 +37,13 @@ private:
     bool enable;
     ProcessMode processMode;
     uint32_t samplingRate;
-    float samplingRatePeriod;
-    float antiPop;
+    double samplingRatePeriod;
+    double antiPop;
     uint32_t speaker;
-    float bassFactor;
-    float bassFactorSmoothed;
-    float smoothingCoeff;
-    float dcBlockCoeff;
-    float dcX1[2];
-    float dcY1[2];
+    double bassFactor;
+    double bassFactorSmoothed;
+    double smoothingCoeff;
+    double dcBlockCoeff;
+    double dcX1[2];
+    double dcY1[2];
 };

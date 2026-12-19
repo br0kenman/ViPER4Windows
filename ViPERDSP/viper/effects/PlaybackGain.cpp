@@ -20,7 +20,7 @@ PlaybackGain::PlaybackGain() :
     this->biquad2.SetBandPassParameter(2200.0f, this->samplingRate, 0.33f);
 }
 
-double PlaybackGain::AnalyseWave(float *samples, uint32_t size) {
+double PlaybackGain::AnalyseWave(double *samples, uint32_t size) {
     double tmpL = 0.0;
     double tmpR = 0.0;
 
@@ -36,7 +36,7 @@ double PlaybackGain::AnalyseWave(float *samples, uint32_t size) {
     return tmp / static_cast<double>(size);
 }
 
-void PlaybackGain::Process(float *samples, uint32_t size) {
+void PlaybackGain::Process(double *samples, uint32_t size) {
     if (!this->enable || size == 0) return;
 
     double analyzed = AnalyseWave(samples, size);
@@ -65,18 +65,19 @@ void PlaybackGain::Process(float *samples, uint32_t size) {
     const double target = e * this->volume;
 
     for (int ch = 0; ch < 2; ch++) {
-        float &gain = (ch == 0) ? this->currentGainL : this->currentGainR;
+        double &gain = (ch == 0) ? this->currentGainL : this->currentGainR;
         double g = (target - gain) / static_cast<double>(f);
         if (g >= 0.0) {
             g *= 0.0625;
         }
+        const double maxG = static_cast<double>(this->maxGainFactor);
         for (uint32_t i = 0; i < size; i++) {
             samples[i * 2 + ch] *= gain;
-            gain += static_cast<float>(g);
-            if (gain > this->maxGainFactor) {
-                gain = this->maxGainFactor;
-            } else if (gain < -this->maxGainFactor) {
-                gain = -this->maxGainFactor;
+            gain += g;
+            if (gain > maxG) {
+                gain = maxG;
+            } else if (gain < -maxG) {
+                gain = -maxG;
             }
         }
     }

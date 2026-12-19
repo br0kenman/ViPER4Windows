@@ -22,7 +22,7 @@ IIRFilter::IIRFilter(uint32_t bands) {
     Reset();
 }
 
-void IIRFilter::Process(float *samples, uint32_t size) {
+void IIRFilter::Process(double *samples, uint32_t size) {
     if (!this->enable) return;
 
     double *coeffs = this->minPhaseIirCoeffs.GetCoefficients();
@@ -57,7 +57,7 @@ void IIRFilter::Process(float *samples, uint32_t size) {
                 accumulated += tmp * this->bandLevelsWithQ[k];
             }
 
-            samples[i * 2 + j] = (float) accumulated;
+            samples[i * 2 + j] = accumulated;
         }
 
         this->bufIndex0 = (this->bufIndex0 + 1) % 3;
@@ -86,8 +86,8 @@ void IIRFilter::SetBandCount(uint32_t bands) {
 
 void IIRFilter::SetBandLevel(uint32_t band, float level) {
     if (band > 30) return;
-    double bandLevel = pow(10.0, (double) level / 20.0);
-    this->bandLevelsWithQ[band] = (float) (bandLevel * 0.636);
+    double bandLevel = pow(10.0, static_cast<double>(level) / 20.0);
+    this->bandLevelsWithQ[band] = bandLevel * 0.636;
 }
 
 void IIRFilter::SetEnable(bool enable) {

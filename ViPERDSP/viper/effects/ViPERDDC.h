@@ -8,7 +8,7 @@ class ViPERDDC {
 public:
     ViPERDDC();
 
-    void Process(float *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetCoeffs(uint32_t newCoeffsSize, float *newCoeffs44100, float *newCoeffs48000);
     void SetEnable(bool enable);
@@ -41,5 +41,5 @@ private:
     std::vector<double> z2R;
 
     // Clickless 10ms wet/dry crossfade on enable transitions
-    float wetMix;
+    double wetMix;
 };

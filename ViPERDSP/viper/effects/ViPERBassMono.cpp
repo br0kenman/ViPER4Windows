@@ -25,33 +25,33 @@ ViPERBassMono::ViPERBassMono() :
     Reset();
 }
 
-void ViPERBassMono::Process(float *samples, uint32_t size) {
+void ViPERBassMono::Process(double *samples, uint32_t size) {
     if (!this->enable) return;
     if (size == 0) return;
 
-    auto softClip = [](const float v, const float knee) {
-        const float drive = std::fabs(v);
+    auto softClip = [](const double v, const double knee) {
+        const double drive = std::fabs(v);
         if (drive <= knee) return v;
-        const float over = drive - knee;
-        const float shaped = knee + over / std::sqrt(1.0f + over * over);
+        const double over = drive - knee;
+        const double shaped = knee + over / std::sqrt(1.0 + over * over);
         return v * (shaped / drive);
     };
 
     // Smooth 30ms wet bass fade-in (never mutes the dry music track on toggle!).
-    const float rampStep = 1.0f / (0.030f * static_cast<float>(this->samplingRate));
+    const double rampStep = 1.0 / (0.030 * static_cast<double>(this->samplingRate));
 
-    auto shapeMix = [&](float bass, const uint32_t i) {
-        if (this->antiPop < 1.0f) {
+    auto shapeMix = [&](double bass, const uint32_t i) {
+        if (this->antiPop < 1.0) {
             bass *= this->antiPop;
             this->antiPop += rampStep;
-            if (this->antiPop > 1.0f) this->antiPop = 1.0f;
+            if (this->antiPop > 1.0) this->antiPop = 1.0;
         }
-        const float y = this->dcBlockCoeff * (this->dcY1 + bass - this->dcX1);
+        const double y = this->dcBlockCoeff * (this->dcY1 + bass - this->dcX1);
         this->dcX1 = bass;
         this->dcY1 = y;
-        bass = softClip(y, 0.8f);
-        samples[i] = softClip(samples[i] + bass, 0.95f);
-        samples[i + 1] = softClip(samples[i + 1] + bass, 0.95f);
+        bass = softClip(y, 0.8);
+        samples[i] = softClip(samples[i] + bass, 0.95);
+        samples[i + 1] = softClip(samples[i + 1] + bass, 0.95);
     };
 
     switch (this->processMode) {
@@ -59,26 +59,21 @@ void ViPERBassMono::Process(float *samples, uint32_t size) {
             for (uint32_t i = 0; i < size * 2; i += 2) {
                 this->bassFactorSmoothed +=
                     (this->bassFactor - this->bassFactorSmoothed) * this->smoothingCoeff;
-                double sample =
-                    (static_cast<double>(samples[i]) + static_cast<double>(samples[i + 1]))
-                    / 2.0;
-                const float x = static_cast<float>(this->biquad.ProcessSample(sample))
-                                * this->bassFactorSmoothed;
+                const double sample = (samples[i] + samples[i + 1]) * 0.5;
+                const double x = this->biquad.ProcessSample(sample)
+                                 * this->bassFactorSmoothed;
                 shapeMix(x, i);
             }
             break;
         }
         case ProcessMode::PURE_BASS_PLUS: {
             if (this->waveBuffer.PushSamples(samples, size)) {
-                float *buffer = this->waveBuffer.GetBuffer();
+                double *buffer = this->waveBuffer.GetBuffer();
                 const uint32_t bufferOffset = this->waveBuffer.GetBufferOffset();
 
                 for (uint32_t i = 0; i < size * 2; i += 2) {
-                    double sample = (static_cast<double>(samples[i])
-                                     + static_cast<double>(samples[i + 1]))
-                                    / 2.0;
-                    auto x = static_cast<float>(this->biquad.ProcessSample(sample));
-                    buffer[bufferOffset - size + i / 2] = x;
+                    const double sample = (samples[i] + samples[i + 1]) * 0.5;
+                    buffer[bufferOffset - size + i / 2] = this->biquad.ProcessSample(sample);
                 }
 
                 if (this->polyphase.Process(samples, size) == size) {
@@ -86,7 +81,7 @@ void ViPERBassMono::Process(float *samples, uint32_t size) {
                         this->bassFactorSmoothed +=
                             (this->bassFactor - this->bassFactorSmoothed)
                             * this->smoothingCoeff;
-                        const float x = buffer[i / 2] * this->bassFactorSmoothed;
+                        const double x = buffer[i / 2] * this->bassFactorSmoothed;
                         shapeMix(x, i);
                     }
                     this->waveBuffer.PopSamples(size, true);
@@ -95,16 +90,16 @@ void ViPERBassMono::Process(float *samples, uint32_t size) {
             break;
         }
         case ProcessMode::SUBWOOFER: {
-            if (this->antiPop < 1.0f) {
+            if (this->antiPop < 1.0) {
                 for (uint32_t i = 0; i < size * 2; i += 2) {
-                    const float dryL = samples[i];
-                    const float dryR = samples[i + 1];
-                    float tmpSample[2] = {dryL, dryR};
+                    const double dryL = samples[i];
+                    const double dryR = samples[i + 1];
+                    double tmpSample[2] = {dryL, dryR};
                     this->subwoofer.Process(tmpSample, 1);
                     samples[i] = dryL + this->antiPop * (tmpSample[0] - dryL);
                     samples[i + 1] = dryR + this->antiPop * (tmpSample[1] - dryR);
                     this->antiPop += rampStep;
-                    if (this->antiPop > 1.0f) this->antiPop = 1.0f;
+                    if (this->antiPop > 1.0) this->antiPop = 1.0;
                 }
             } else {
                 this->subwoofer.Process(samples, size);

@@ -7,15 +7,11 @@
 class HiFi {
 public:
     HiFi();
-
     ~HiFi();
 
-    void Process(float *samples, uint32_t size);
-
+    void Process(double *samples, uint32_t size);
     void Reset();
-
     void SetClarity(float value);
-
     void SetSamplingRate(uint32_t samplingRate);
 
     WaveBuffer *buffers[2];
@@ -24,6 +20,6 @@ public:
         IIR_NOrder_BW_LH *highpass;
         IIR_NOrder_BW_BP *bandpass;
     } filters[2];
-    float gain;
+    double gain;
     uint32_t samplingRate;
 };

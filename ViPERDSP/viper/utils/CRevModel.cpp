@@ -11,17 +11,17 @@ constexpr double kRefSampleRate = 44100.0;
 
 CRevModel::CRevModel() :
     samplingRate(44100u),
-    gain(0.015f),
-    roomSize(0.84f),
-    internalRoomSize(0.84f),
-    damp(0.2f),
-    internalDamp(0.2f),
-    wet(0.501f),
-    wet1(0.501f),
-    wet2(0.0f),
-    dry(0.5f),
-    width(1.0f),
-    mode(0.0f) {
+    gain(0.015),
+    roomSize(0.84),
+    internalRoomSize(0.84),
+    damp(0.2),
+    internalDamp(0.2),
+    wet(0.501),
+    wet1(0.501),
+    wet2(0.0),
+    dry(0.5),
+    width(1.0),
+    mode(0.0) {
     for (int i = 0; i < 24; i++) {
         buffers[i] = nullptr;
     }
@@ -29,8 +29,8 @@ CRevModel::CRevModel() :
     RebuildBuffers();
 
     for (int i = 0; i < 4; i++) {
-        allpassL[i].SetFeedback(0.5f);
-        allpassR[i].SetFeedback(0.5f);
+        allpassL[i].SetFeedback(0.5);
+        allpassR[i].SetFeedback(0.5);
     }
 
     SetWet(0.167f);
@@ -72,7 +72,7 @@ void CRevModel::RebuildBuffers() {
         total += sizes[i];
     }
 
-    this->bufferPool.assign(total, 0.0f);
+    this->bufferPool.assign(total, 0.0);
     uint32_t offset = 0;
     for (int i = 0; i < 24; i++) {
         this->buffers[i] = this->bufferPool.data() + offset;
@@ -100,34 +100,34 @@ void CRevModel::SetSamplingRate(uint32_t sr) {
 }
 
 float CRevModel::GetDamp() {
-    return damp / 0.4f;
+    return static_cast<float>(damp / 0.4);
 }
 
 float CRevModel::GetDry() {
-    return dry / 2.0f;
+    return static_cast<float>(dry / 2.0);
 }
 
 float CRevModel::GetMode() {
     if (this->mode >= 0.5) {
-        return 1.0;
+        return 1.0f;
     }
-    return this->mode;
+    return static_cast<float>(this->mode);
 }
 
 float CRevModel::GetRoomSize() {
-    return (this->roomSize - 0.7f) / 0.28f;
+    return static_cast<float>((this->roomSize - 0.7) / 0.28);
 }
 
 float CRevModel::GetWet() {
-    return wet / 3.0f;
+    return static_cast<float>(wet / 3.0);
 }
 
 float CRevModel::GetWidth() {
-    return width;
+    return static_cast<float>(width);
 }
 
 void CRevModel::Mute() {
-    if (GetMode() >= 0.5) return;
+    if (GetMode() >= 0.5f) return;
 
     for (int i = 0; i < 8; i++) {
         combL[i].Mute();
@@ -140,11 +140,11 @@ void CRevModel::Mute() {
     }
 }
 
-void CRevModel::ProcessReplace(float *bufL, float *bufR, uint32_t size) {
+void CRevModel::ProcessReplace(double *bufL, double *bufR, uint32_t size) {
     for (uint32_t idx = 0; idx < size * 2; idx += 2) {
-        float outL = 0.0;
-        float outR = 0.0;
-        float input = (bufL[idx] + bufR[idx]) * this->gain;
+        double outL = 0.0;
+        double outR = 0.0;
+        const double input = (bufL[idx] + bufR[idx]) * this->gain;
 
         for (uint32_t i = 0; i < 8; i++) {
             outL += this->combL[i].Process(input);
@@ -162,7 +162,7 @@ void CRevModel::ProcessReplace(float *bufL, float *bufR, uint32_t size) {
 }
 
 void CRevModel::Reset() {
-    if (GetMode() >= 0.5) return;
+    if (GetMode() >= 0.5f) return;
 
     for (int i = 0; i < 8; i++) {
         combL[i].Mute();
@@ -176,56 +176,54 @@ void CRevModel::Reset() {
 }
 
 void CRevModel::SetDamp(float damp) {
-    this->damp = damp * 0.4f;
+    this->damp = static_cast<double>(damp) * 0.4;
     UpdateCoeffs();
 }
 
 void CRevModel::SetDry(float dry) {
-    this->dry = dry * 2.0f;
+    this->dry = static_cast<double>(dry) * 2.0;
 }
 
 void CRevModel::SetMode(float mode) {
-    this->mode = mode;
+    this->mode = static_cast<double>(mode);
     UpdateCoeffs();
 }
 
 void CRevModel::SetRoomSize(float roomSize) {
-    this->roomSize = (roomSize * 0.28f) + 0.7f;
+    this->roomSize = (static_cast<double>(roomSize) * 0.28) + 0.7;
     UpdateCoeffs();
 }
 
 void CRevModel::SetWet(float wet) {
-    this->wet = wet * 3.0f;
+    this->wet = static_cast<double>(wet) * 3.0;
     UpdateCoeffs();
 }
 
 void CRevModel::SetWidth(float width) {
-    this->width = width;
+    this->width = static_cast<double>(width);
     UpdateCoeffs();
 }
 
 void CRevModel::UpdateCoeffs() {
-    this->wet1 = this->wet * (this->width / 2.0f + 0.5f);
-    this->wet2 = this->wet * (1.0f - this->width) / 2.0f;
+    this->wet1 = this->wet * (this->width * 0.5 + 0.5);
+    this->wet2 = this->wet * (1.0 - this->width) * 0.5;
 
-    if (this->mode >= 0.5f) {
-        this->internalRoomSize = 1.0f;
-        this->internalDamp = 0.0f;
-        this->gain = 0.0f;
+    if (this->mode >= 0.5) {
+        this->internalRoomSize = 1.0;
+        this->internalDamp = 0.0;
+        this->gain = 0.0;
     } else {
         this->internalRoomSize = this->roomSize;
         this->internalDamp = this->damp;
-        this->gain = 0.015f;
+        this->gain = 0.015;
     }
 
-    // Scale the 1-pole comb damping pole to preserve the exact same HF damping
-    // cutoff frequency (Hz) across 8..384+ kHz: p(Fs) = p(44100)^(44100 / Fs).
-    float effectiveDamp = this->internalDamp;
-    if (this->samplingRate != 44100u && effectiveDamp > 0.0f && effectiveDamp < 1.0f) {
-        effectiveDamp = static_cast<float>(std::pow(
-            static_cast<double>(effectiveDamp),
+    double effectiveDamp = this->internalDamp;
+    if (this->samplingRate != 44100u && effectiveDamp > 0.0 && effectiveDamp < 1.0) {
+        effectiveDamp = std::pow(
+            effectiveDamp,
             kRefSampleRate / static_cast<double>(this->samplingRate)
-        ));
+        );
     }
 
     for (int i = 0; i < 8; i++) {

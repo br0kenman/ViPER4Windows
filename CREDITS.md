@@ -1,6 +1,6 @@
 # Credits & Open-Source Attribution
 
-> **Transparency Notice:** **ViPER4Windows v2.0.2 (Studio Console Edition)** is a community modification and modernization built by unifying, extending, and integrating DSP engines, numerical/math libraries, audio decoders, headphone measurement databases, Liveprog EEL2 scripts, impulse responses, fonts, and Flutter desktop packages authored by the upstream developers and open-source communities listed below. Full credit belongs to every original author and contributor.
+> **Transparency Notice:** **ViPER4Windows v2.1.0 (Studio Console Edition)** is a community modification and modernization built by unifying, extending, and integrating DSP engines, numerical/math libraries, audio decoders, headphone measurement databases, Liveprog EEL2 scripts, impulse responses, fonts, and Flutter desktop packages authored by the upstream developers and open-source communities listed below. Full credit belongs to every original author and contributor.
 
 ---
 
@@ -16,7 +16,10 @@
 | **EEL_VM** | **James Fung (`@james34602`)**, **Cockos Incorporated** *(WDL / EEL2)*, **Nullsoft, Inc.** *(NS-EEL)* | [james34602/EEL_VM](https://github.com/james34602/EEL_VM) | **GPL-2.0** *(Cockos WDL zlib-like notice on `fft.c`)* | Real-time EEL2 virtual machine synced through commit `e914b46` (`SVF*`, `IIRSOS*`, `SineS*`, `LatticeBurgLPC*`, `importBinaryDoubleFromStr`, `importFLTFromStr`) with strict `NSEEL_RAM_ITEMSPERBLOCK` bounds hardening, `ValidateApoEelFunction` file-I/O sandbox, and x64 SEH crash containment inside `ViPER4WindowsAPO.dll`. |
 | **libMultivariateOpt** | **James Fung (`@james34602`)** | [james34602/libMultivariateOpt](https://github.com/james34602/libMultivariateOpt) | **MIT** | Trig-free peaking IIR magnitude optimization methodology (`PracticalExamples/PeakingFit/IIROptimizer.c`) informing the built-in DDCToolbox & AutoEq curve fitters. |
 | **Open-DSP-Toolbox** | **James Fung (`@james34602`)** | [james34602/Open-DSP-Toolbox](https://github.com/james34602/Open-DSP-Toolbox) | **GPL-3.0** | Reference biquad pole-radius stability verification and Q / octave-bandwidth math. |
-| **EqualizerAPO** | **Jonas Thedering** | [EqualizerAPO](https://sourceforge.net/projects/equalizerapo/) | **GPL-2.0** | ParametricEQ `.txt` import/export format compatibility and numbered vertical rack signal-chain workflow. |
+| **equalizerAPO64** | **TheFireKahuna** | [TheFireKahuna/equalizerAPO64](https://github.com/TheFireKahuna/equalizerAPO64) | **GPL-2.0-or-later** | Architectural blueprint for 64-bit IEEE-754 `double` internal Windows APO processing, AVX2/AVX-512 SIMD acceleration strategy, `/fp:precise` numerical accuracy, and partitioned double-precision convolution design *(re-implemented cleanly as self-contained C++20 SIMD/FFT/PConvDouble kernels with zero external DLL dependencies)*. |
+| **equalizer-apo-64** | **chebum** | [chebum/equalizer-apo-64](https://github.com/chebum/equalizer-apo-64) | **GPL-2.0-or-later** | Upstream 64-bit `double`-precision EqualizerAPO fork upon which `equalizerAPO64` builds. |
+| **EqualizerAPO** | **Jonas Thedering** | [EqualizerAPO](https://sourceforge.net/projects/equalizerapo/) | **GPL-2.0-or-later** | Original Windows APO architecture, ParametricEQ `.txt` import/export format compatibility, and numbered vertical rack signal-chain workflow. |
+| **libHybridConv** | **Christian Borss** | Bundled upstream in EqualizerAPO / `equalizerAPO64` | **LGPL-2.0-or-later** | Partitioned overlap-save real-time convolution concepts and planar complex frequency-domain MAC architecture informing our self-contained 64-bit `PConvDouble` implementation *(no `libfftw3` dependency)*. |
 
 ---
 
@@ -24,7 +27,7 @@
 
 | Component | Authors / Copyright Holders | Source / Link | License | Role in This Modification |
 | :--- | :--- | :--- | :--- | :--- |
-| **pffft** & **FFTPACKv5** | **Julien Pommier** (2013) · **Dr. Paul Swarztrauber / UCAR-NCAR** (1985 / 2004) | [jpommier/pffft](https://bitbucket.org/jpommier/pffft) | **FFTPACKv5 BSD-like** | SIMD Fast Fourier Transform engine for real-time spectrum metering, Linear-Phase EQ, and ArbFIR synthesis. |
+| **pffft** & **FFTPACKv5** | **Julien Pommier** (2013) · **Dr. Paul Swarztrauber / UCAR-NCAR** (1985 / 2004) | [jpommier/pffft](https://bitbucket.org/jpommier/pffft) | **FFTPACKv5 BSD-like** | SIMD Fast Fourier Transform engine used for real-time 60 fps GUI spectrum metering (`Visualizer.cpp`), paired with our self-contained 64-bit `DoubleFft` + `PConvDouble` engine for audio-path Linear-Phase EQ, ArbFIR synthesis, Convolver, and VHE. |
 | **dr_libs** (`dr_wav`, `dr_flac`, `dr_mp3`) & **minimp3** | **David Reid (`@mackron`)** · **lieff** *(minimp3)* | [mackron/dr_libs](https://github.com/mackron/dr_libs) · [lieff/minimp3](https://github.com/lieff/minimp3) | **Public Domain / MIT-0** | Single-header WAV/FLAC/MP3 decoders embedded in `EEL_VM` and in `windows/runner/target_curve_decoder.cpp` for zero-dependency Spectrum Target Curve analysis (including Windows N/KN editions). |
 | **BS2B** *(Bauer Stereophonic-to-Binaural DSP)* | **Boris Mikhaylov** *(ported via JDSP4Linux `bs2b.c`)* | [bs2b.sourceforge.net](http://bs2b.sourceforge.net/) | **MIT** | Headphone crossfeed processor (`ViPERDSP/viper/effects/BS2B.*`). |
 | **Freeverb** (`CRevModel`) | **Jezar at Dreampoint** | Classic Freeverb reference | **Public Domain** | Schroeder comb/allpass room reverberation architecture (`ViPERDSP/viper/utils/CRevModel.*`). |
@@ -90,4 +93,4 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 
 ## 6. Licensing Reminder
 
-Because the upstream **ViPER4Windows / ViPERFX_RE** DSP base carries no permissive open-source redistribution license (personal, non-commercial use only) while integrated **JamesDSP / DDCToolbox / EEL_VM** components are **GPL-2.0 / GPL-3.0**, **HPA** is **LGPL-2.1+**, and **AutoEq / libMultivariateOpt / BS2B / dr_libs / Flutter packages** are **MIT / MIT-0 / BSD-3-Clause / SIL OFL 1.1**, treat this modified repository strictly for **personal, non-commercial study and desktop audio use**, and preserve all upstream attribution and license notices.
+Because the upstream **ViPER4Windows / ViPERFX_RE** DSP base carries no permissive open-source redistribution license (personal, non-commercial use only) while integrated **JamesDSP / DDCToolbox / EEL_VM / EqualizerAPO-inspired (`equalizerAPO64` / `equalizer-apo-64`)** components are **GPL-2.0-or-later / GPL-3.0**, **HPA / `libHybridConv` concepts** are **LGPL-2.0-or-later / LGPL-2.1+**, and **AutoEq / libMultivariateOpt / BS2B / dr_libs / Flutter packages** are **MIT / MIT-0 / BSD-3-Clause / SIL OFL 1.1**, treat this modified repository strictly for **personal, non-commercial study and desktop audio use**, and preserve all upstream attribution and license notices.

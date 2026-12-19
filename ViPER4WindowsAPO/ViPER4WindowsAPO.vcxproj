@@ -46,12 +46,14 @@
 
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
-      <PreprocessorDefinitions>NDEBUG;_WINDOWS;_USRDLL;_USE_MATH_DEFINES;CUSTOM_CMD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NOMINMAX;NDEBUG;_WINDOWS;_USRDLL;_USE_MATH_DEFINES;CUSTOM_CMD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>
         $(ProjectDir)..\ViPERDSP;$(ProjectDir)..\ViPERDSP\viper;$(ProjectDir)..\ViPERDSP\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <Optimization>MaxSpeed</Optimization>
+      <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
+      <FloatingPointModel>Precise</FloatingPointModel>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <WarningLevel>Level3</WarningLevel>
@@ -71,12 +73,13 @@
 
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
-      <PreprocessorDefinitions>_DEBUG;_WINDOWS;_USRDLL;_USE_MATH_DEFINES;CUSTOM_CMD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NOMINMAX;_DEBUG;_WINDOWS;_USRDLL;_USE_MATH_DEFINES;CUSTOM_CMD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>
         $(ProjectDir)..\ViPERDSP;$(ProjectDir)..\ViPERDSP\viper;$(ProjectDir)..\ViPERDSP\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <Optimization>Disabled</Optimization>
+      <FloatingPointModel>Precise</FloatingPointModel>
       <WarningLevel>Level3</WarningLevel>
       <ExceptionHandling>Sync</ExceptionHandling>
       <RuntimeTypeInfo>true</RuntimeTypeInfo>
@@ -95,10 +98,17 @@
     <ClCompile Include="ViPER4WindowsAPO.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\ViPER.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\effects\*.cpp" />
-    <ClCompile Include="..\ViPERDSP\viper\utils\*.cpp" />
+    <ClCompile Include="..\ViPERDSP\viper\utils\*.cpp" Exclude="..\ViPERDSP\viper\utils\PConvSingle.cpp" />
+    <ClCompile Include="..\ViPERDSP\viper\utils\simd\SimdDouble.cpp" />
+    <ClCompile Include="..\ViPERDSP\viper\utils\simd\SimdDoubleAvx2.cpp">
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+    </ClCompile>
+    <ClCompile Include="..\ViPERDSP\viper\utils\simd\SimdDoubleAvx512.cpp">
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions512</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+    </ClCompile>
     <ClCompile Include="..\ViPERDSP\viper\utils\pffft.c" />
-    <ClCompile Include="..\ViPERDSP\viper\effects\jdsp\ArbFIRGen.cpp" />
-    <ClCompile Include="..\ViPERDSP\viper\effects\jdsp\generalProg.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\effects\eel\*.c" />
     <ClCompile Include="..\ViPERDSP\viper\effects\eel\numericSys\**\*.c">
       <ObjectFileName>$(IntDir)numericSys\</ObjectFileName>
@@ -107,6 +117,7 @@
 
   <ItemGroup>
     <ClInclude Include="SharedParams.h" />
+    <ClInclude Include="SharedStats.h" />
     <ClInclude Include="ViPER4WindowsAPO.h" />
     <ClInclude Include="ViPERLog.h" />
   </ItemGroup>

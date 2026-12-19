@@ -8,29 +8,29 @@ NoiseSharpening::NoiseSharpening() {
     Reset();
 }
 
-void NoiseSharpening::Process(float *buffer, uint32_t size) {
+void NoiseSharpening::Process(double *buffer, uint32_t size) {
     // 1st-order differentiator (x[n] - x[n-1]) attenuates audible treble by 48000/Fs
     // at high sample rates; compensate above 48 kHz while the 22 kHz LPF caps HF!
-    const float rateComp = (this->samplingRate > 48000u)
-        ? (static_cast<float>(this->samplingRate) / 48000.0f)
-        : 1.0f;
-    const float effectiveGain = this->gain * rateComp;
+    const double rateComp = (this->samplingRate > 48000u)
+        ? (static_cast<double>(this->samplingRate) / 48000.0)
+        : 1.0;
+    const double effectiveGain = this->gain * rateComp;
 
     for (uint32_t i = 0; i < size; i++) {
-        float sampleLeft = buffer[i * 2];
-        float sampleRight = buffer[i * 2 + 1];
-        float prevLeft = this->in[0];
-        float prevRight = this->in[1];
+        const double sampleLeft = buffer[i * 2];
+        const double sampleRight = buffer[i * 2 + 1];
+        const double prevLeft = this->in[0];
+        const double prevRight = this->in[1];
         this->in[0] = sampleLeft;
         this->in[1] = sampleRight;
-        float diffLeft = (sampleLeft - prevLeft) * effectiveGain;
-        float diffRight = (sampleRight - prevRight) * effectiveGain;
+        const double diffLeft = (sampleLeft - prevLeft) * effectiveGain;
+        const double diffRight = (sampleRight - prevRight) * effectiveGain;
 
-        float sampleLeftIn = sampleLeft + diffLeft;
-        float sampleRightIn = sampleRight + diffRight;
+        const double sampleLeftIn = sampleLeft + diffLeft;
+        const double sampleRightIn = sampleRight + diffRight;
 
-        float left = do_filter(&this->filters[0], sampleLeftIn);
-        float right = do_filter(&this->filters[1], sampleRightIn);
+        const double left = do_filter(&this->filters[0], sampleLeftIn);
+        const double right = do_filter(&this->filters[1], sampleRightIn);
 
         buffer[i * 2] = left;
         buffer[i * 2 + 1] = right;
@@ -49,7 +49,7 @@ void NoiseSharpening::Reset() {
 }
 
 void NoiseSharpening::SetGain(float gain) {
-    this->gain = gain;
+    this->gain = static_cast<double>(gain);
 }
 
 void NoiseSharpening::SetSamplingRate(uint32_t samplingRate) {

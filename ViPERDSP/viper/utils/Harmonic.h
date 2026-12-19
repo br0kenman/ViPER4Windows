@@ -12,7 +12,7 @@ public:
     void UpdateCoeffs(const float *coeffs);
 
 private:
-    float coeffs[11];
+    double coeffs[11];
     double lastProcessed;
     double prevOut;
     uint32_t biggestCoeff;

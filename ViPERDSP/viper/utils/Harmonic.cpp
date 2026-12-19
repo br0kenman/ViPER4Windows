@@ -3,16 +3,16 @@
 #include <cstring>
 
 static const float HARMONIC_DEFAULT[] = {
-    1.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
+    1.0f,
+    0.0f,
+    0.0f,
+    0.0f,
+    0.0f,
+    0.0f,
+    0.0f,
+    0.0f,
+    0.0f,
+    0.0f,
 };
 
 Harmonic::Harmonic() {
@@ -71,44 +71,43 @@ void Harmonic::SetHarmonics(const float *coefficients) {
 }
 
 void Harmonic::UpdateCoeffs(const float *coefficients) {
-    float unkarr1[11];
-    float unkarr2[11];
+    double unkarr1[11];
+    double unkarr2[11];
 
-    memset(unkarr1, 0, 11 * sizeof(float));
+    memset(unkarr1, 0, sizeof(unkarr1));
 
-    float biggestCoeffVal = 0.0;
-    float absCoeffSum = 0.0;
+    double biggestCoeffVal = 0.0;
+    double absCoeffSum = 0.0;
     for (uint32_t i = 0; i < 10; i++) {
-        float absCoeffVal = abs(coefficients[i]);
+        double absCoeffVal = std::fabs(static_cast<double>(coefficients[i]));
         absCoeffSum += absCoeffVal;
         if (absCoeffVal > biggestCoeffVal) {
             biggestCoeffVal = absCoeffVal;
         }
+        unkarr1[i + 1] = static_cast<double>(coefficients[i]);
     }
-    this->biggestCoeff = (uint32_t) (biggestCoeffVal * 10000.0);
+    this->biggestCoeff = static_cast<uint32_t>(biggestCoeffVal * 10000.0);
 
-    memcpy(unkarr1 + 1, coefficients, 10 * sizeof(float));
-
-    float normFactor = 1.0;
+    double normFactor = 1.0;
     if (absCoeffSum > 1.0) {
-        normFactor = 1.0f / absCoeffSum;
+        normFactor = 1.0 / absCoeffSum;
     }
     for (uint32_t i = 1; i < 11; i++) {
         unkarr1[i] *= normFactor;
     }
 
-    memset(this->coeffs, 0, 11 * sizeof(float));
-    memset(unkarr2, 0, 11 * sizeof(float));
+    memset(this->coeffs, 0, sizeof(this->coeffs));
+    memset(unkarr2, 0, sizeof(unkarr2));
 
     this->coeffs[10] = unkarr1[10];
 
     for (uint32_t i = 2; i < 11; i++) {
         for (uint32_t j = 0; j < i; j++) {
-            float tmp = unkarr2[i - j];
+            double tmp = unkarr2[i - j];
             unkarr2[i - j] = this->coeffs[i - j];
-            this->coeffs[i - j] = this->coeffs[i - j - 1] * 2.0f - tmp;
+            this->coeffs[i - j] = this->coeffs[i - j - 1] * 2.0 - tmp;
         }
-        float tmp = unkarr1[10 - i + 1] - unkarr2[0];
+        double tmp = unkarr1[10 - i + 1] - unkarr2[0];
         unkarr2[0] = this->coeffs[0];
         this->coeffs[0] = tmp;
     }
@@ -117,5 +116,5 @@ void Harmonic::UpdateCoeffs(const float *coefficients) {
         this->coeffs[10 - i + 1] = this->coeffs[10 - i] - unkarr2[10 - i + 1];
     }
 
-    this->coeffs[0] = unkarr1[0] / 2.0f - unkarr2[0];
+    this->coeffs[0] = unkarr1[0] / 2.0 - unkarr2[0];
 }

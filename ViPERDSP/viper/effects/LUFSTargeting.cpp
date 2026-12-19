@@ -28,7 +28,7 @@ LUFSTargeting::LUFSTargeting() {
     this->stepSize = std::max<uint32_t>(1u, this->windowSize / 4);
 }
 
-void LUFSTargeting::Process(float *samples, uint32_t size) {
+void LUFSTargeting::Process(double *samples, uint32_t size) {
     if (!this->enable) return;
     if (size == 0) return;
 
@@ -100,8 +100,8 @@ void LUFSTargeting::Process(float *samples, uint32_t size) {
             this->appliedGainDB = this->smoothedGainDB;
         }
 
-        samples[i * 2] *= (float) this->gainLinear;
-        samples[i * 2 + 1] *= (float) this->gainLinear;
+        samples[i * 2] *= this->gainLinear;
+        samples[i * 2 + 1] *= this->gainLinear;
     }
 }
 

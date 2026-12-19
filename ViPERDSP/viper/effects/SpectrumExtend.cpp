@@ -23,21 +23,19 @@ SpectrumExtend::SpectrumExtend() {
     Reset();
 }
 
-void SpectrumExtend::Process(float *samples, uint32_t size) {
+void SpectrumExtend::Process(double *samples, uint32_t size) {
     if (!this->enabled) return;
 
     for (uint32_t i = 0; i < size * 2; i += 2) {
-        double tmp;
-
-        tmp = this->highpass[0].ProcessSample(samples[i]);
+        double tmp = this->highpass[0].ProcessSample(samples[i]);
         tmp = this->harmonics[0].Process(tmp);
         tmp = this->lowpass[0].ProcessSample(tmp * this->exciter);
-        samples[i] = samples[i] + (float) tmp;
+        samples[i] += tmp;
 
         tmp = this->highpass[1].ProcessSample(samples[i + 1]);
         tmp = this->harmonics[1].Process(tmp);
         tmp = this->lowpass[1].ProcessSample(tmp * this->exciter);
-        samples[i + 1] = samples[i + 1] + (float) tmp;
+        samples[i + 1] += tmp;
     }
 }
 

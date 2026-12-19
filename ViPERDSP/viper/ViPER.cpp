@@ -3,6 +3,7 @@
 #include "constants.h"
 #include "effects/ArbEqWrapper.h"
 #include "utils/KWeighting.h"
+#include "utils/simd/SimdDouble.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -223,6 +224,22 @@ ViPER::ViPER() :
     this->leftPan = 1.0;
     this->rightPan = 1.0;
     this->processFrameCount = 0;
+    PrepareForMaxFrames(4096u);
+}
+
+void ViPER::PrepareForMaxFrames(uint32_t maxFrames) {
+    const uint32_t frames = std::max<uint32_t>(maxFrames, 4096u);
+    const size_t stereoSamples = static_cast<size_t>(frames) * 2u;
+    if (this->drySnapshotBuf.size() < stereoSamples) {
+        this->drySnapshotBuf.resize(stereoSamples, 0.0);
+    }
+    if (this->vizScratchBuf.size() < stereoSamples) {
+        this->vizScratchBuf.resize(stereoSamples, 0.0f);
+    }
+    this->adaptiveBuffer.ReserveFrames(frames);
+    this->waveBuffer.ReserveFrames(frames);
+    this->multibandCompressor.ReserveFrames(frames);
+    this->stereoImager.ReserveFrames(frames);
 }
 
 ViPER::~ViPER() {
@@ -322,9 +339,20 @@ bool ViPER::TryClaimStatsOwnership(float blockPeak, uint64_t nowMs) {
     return false;
 }
 
-void ViPER::process(std::vector<float> &buffer, uint32_t size) {
+void ViPER::process(std::vector<double> &buffer, uint32_t size) {
     LARGE_INTEGER startTime, endTime;
     QueryPerformanceCounter(&startTime);
+
+    const size_t stereoSamples = static_cast<size_t>(size) * 2u;
+    // Sanitize any upstream non-finite (NaN/Inf) samples from apps or sibling APOs
+    // before they can latch stateful IIR effects or metering integrators.
+    if (size > 0u && buffer.size() >= stereoSamples) {
+        for (size_t i = 0; i < stereoSamples; ++i) {
+            if (!std::isfinite(buffer[i])) {
+                buffer[i] = 0.0;
+            }
+        }
+    }
 
     // #10 Built-in Reference Signal & Acoustic Test Generator (runs at DSP input so
     // sweeps/pink noise pass through the entire ViPER chain & Delta analyzer!)
@@ -333,25 +361,26 @@ void ViPER::process(std::vector<float> &buffer, uint32_t size) {
     }
 
     // Snapshot dry input for #3 LUFS-Matched Dry Bypass, #7 Pre/Post EQ, & #11 Delta Curve
-    if (this->drySnapshotBuf.size() < static_cast<size_t>(size) * 2u) {
-        this->drySnapshotBuf.resize(static_cast<size_t>(size) * 2u);
+    if (this->drySnapshotBuf.size() < stereoSamples) {
+        this->drySnapshotBuf.resize(stereoSamples, 0.0);
     }
     if (size > 0u) {
-        memcpy(this->drySnapshotBuf.data(), buffer.data(), static_cast<size_t>(size) * 2u * sizeof(float));
+        memcpy(this->drySnapshotBuf.data(), buffer.data(), stereoSamples * sizeof(double));
     }
 
-    float inPeakL = 0.0f, inPeakR = 0.0f;
-    const double srPre = (this->samplingRate >= 8000u) ? static_cast<double>(this->samplingRate) : 48000.0;
+    double inPeakL = 0.0, inPeakR = 0.0;
+    const uint32_t srNow = this->samplingRate.load(std::memory_order_relaxed);
+    const double srPre = (srNow >= 8000u) ? static_cast<double>(srNow) : 48000.0;
     const double aPreMom = 1.0 - exp(-1.0 / (0.400 * srPre));
     for (uint32_t i = 0; i < size; ++i) {
-        const float l = buffer[i * 2];
-        const float r = buffer[i * 2 + 1];
-        const float al = std::abs(l);
-        const float ar = std::abs(r);
+        const double l = buffer[i * 2];
+        const double r = buffer[i * 2 + 1];
+        const double al = std::fabs(l);
+        const double ar = std::fabs(r);
         if (al > inPeakL) inPeakL = al;
         if (ar > inPeakR) inPeakR = ar;
-        const double kL = this->preMeterK2L.ProcessSample(this->preMeterK1L.ProcessSample(static_cast<double>(l)));
-        const double kR = this->preMeterK2R.ProcessSample(this->preMeterK1R.ProcessSample(static_cast<double>(r)));
+        const double kL = this->preMeterK2L.ProcessSample(this->preMeterK1L.ProcessSample(l));
+        const double kR = this->preMeterK2R.ProcessSample(this->preMeterK1R.ProcessSample(r));
         const double kPow = kL * kL + kR * kR;
         this->preLufsMomPower += aPreMom * (kPow - this->preLufsMomPower);
     }
@@ -363,18 +392,11 @@ void ViPER::process(std::vector<float> &buffer, uint32_t size) {
         this->processFrameCount += size;
 
     uint32_t ret;
-    float *tmpBuf;
+    double *tmpBuf;
     uint32_t tmpBufSize;
 
     const bool convolverPathActive = this->convolver.GetEnabled() || this->vhe.GetEnabled()
                                      || this->arbEqConvolver.GetEnabled();
-    // When the convolver/VHE/ArbEq routing path switches state we must flush
-    // the waveBuffer and adaptiveBuffer so that stale processed audio (latency
-    // from the convolution pipeline) does not keep leaking into the dry
-    // signal after the user disables the effect. The ArbEq convolver must use
-    // this path too: its chunked processing returns 0 frames during prefill,
-    // which only this path's buffer handling accounts for (the 1:1 path would
-    // otherwise re-process stale frames and drop input blocks).
     if (convolverPathActive != this->prevConvolverPathActive) {
         this->waveBuffer.Reset();
         this->adaptiveBuffer.FlushBuffer();
@@ -384,11 +406,11 @@ void ViPER::process(std::vector<float> &buffer, uint32_t size) {
     if (convolverPathActive) {
         if (!this->waveBuffer.PushSamples(buffer.data(), size)) {
             this->waveBuffer.Reset();
-            memset(buffer.data(), 0, size * 2 * sizeof(float));
+            SimdDouble::ZeroDouble(buffer.data(), stereoSamples);
             return;
         }
 
-        float *ptr = this->waveBuffer.GetBuffer();
+        double *ptr = this->waveBuffer.GetBuffer();
         ret = this->convolver.Process(ptr, ptr, size);
         ret = this->vhe.Process(ptr, ptr, ret);
         this->waveBuffer.SetBufferOffset(ret);
@@ -396,7 +418,7 @@ void ViPER::process(std::vector<float> &buffer, uint32_t size) {
         if (!this->adaptiveBuffer.PushZero(ret)) {
             this->waveBuffer.Reset();
             this->adaptiveBuffer.FlushBuffer();
-            memset(buffer.data(), 0, size * 2 * sizeof(float));
+            SimdDouble::ZeroDouble(buffer.data(), stereoSamples);
             return;
         }
 
@@ -414,19 +436,19 @@ void ViPER::process(std::vector<float> &buffer, uint32_t size) {
             tmpBufSize = size;
         } else {
             this->adaptiveBuffer.FlushBuffer();
-            memset(buffer.data(), 0, size * 2 * sizeof(float));
+            SimdDouble::ZeroDouble(buffer.data(), stereoSamples);
             return;
         }
     }
 
     if (tmpBufSize != 0) {
-        auto measureStagePeakDb = [](const float *buf, uint32_t frames) -> float {
-            float pk = 0.0f;
+        auto measureStagePeakDb = [](const double *buf, uint32_t frames) -> float {
+            double pk = 0.0;
             for (uint32_t k = 0; k < frames * 2u; ++k) {
-                const float a = std::abs(buf[k]);
+                const double a = std::fabs(buf[k]);
                 if (a > pk) pk = a;
             }
-            return (pk > 1e-5f) ? (20.0f * std::log10(pk)) : -96.0f;
+            return (pk > 1e-5) ? static_cast<float>(20.0 * std::log10(pk)) : -96.0f;
         };
 
         // #6 Configurable 8-Stage DSP Signal-Chain Router (drag-and-drop stage order!)
@@ -501,7 +523,7 @@ void ViPER::process(std::vector<float> &buffer, uint32_t size) {
 
         if (!this->adaptiveBuffer.PopFrames(buffer.data(), tmpBufSize)) {
             this->adaptiveBuffer.FlushBuffer();
-            memset(buffer.data(), 0, size * 2 * sizeof(float));
+            SimdDouble::ZeroDouble(buffer.data(), stereoSamples);
             return;
         }
 
@@ -511,11 +533,11 @@ void ViPER::process(std::vector<float> &buffer, uint32_t size) {
     }
 
     memmove(
-        buffer.data() + (size - tmpBufSize) * 2,
+        buffer.data() + static_cast<size_t>(size - tmpBufSize) * 2u,
         buffer.data(),
-        tmpBufSize * 2 * sizeof(float)
+        static_cast<size_t>(tmpBufSize) * 2u * sizeof(double)
     );
-    memset(buffer.data(), 0, (size - tmpBufSize) * 2 * sizeof(float));
+    SimdDouble::ZeroDouble(buffer.data(), static_cast<size_t>(size - tmpBufSize) * 2u);
 
 calc_stats:
     {
@@ -523,13 +545,12 @@ calc_stats:
         const bool isDryBypass = this->dryBypassActive.load(std::memory_order_relaxed);
         const bool isLufsMatch = this->loudnessMatchEnabled.load(std::memory_order_relaxed);
         if (!isDryBypass && size > 0u) {
-            // Update wet K-weighted Momentary & Short-Term LUFS continuously (works even headless!)
             const double srLufs = (this->samplingRate >= 8000u) ? static_cast<double>(this->samplingRate) : 48000.0;
             const double aMomW = 1.0 - exp(-1.0 / (0.400 * srLufs));
             const double aShortW = 1.0 - exp(-1.0 / (3.000 * srLufs));
             for (uint32_t i = 0; i < size; ++i) {
-                const double kL = this->meterK2L.ProcessSample(this->meterK1L.ProcessSample(static_cast<double>(buffer[i * 2])));
-                const double kR = this->meterK2R.ProcessSample(this->meterK1R.ProcessSample(static_cast<double>(buffer[i * 2 + 1])));
+                const double kL = this->meterK2L.ProcessSample(this->meterK1L.ProcessSample(buffer[i * 2]));
+                const double kR = this->meterK2R.ProcessSample(this->meterK1R.ProcessSample(buffer[i * 2 + 1]));
                 const double kPow = kL * kL + kR * kR;
                 this->lufsMomPower += aMomW * (kPow - this->lufsMomPower);
                 this->lufsShortPower += aShortW * (kPow - this->lufsShortPower);
@@ -541,11 +562,11 @@ calc_stats:
                 this->loudnessMatchGainDb = this->loudnessMatchGainDb * 0.90f + targetMatch * 0.10f;
             }
         } else if (isDryBypass && size > 0u) {
-            const float gainLin = isLufsMatch
-                ? std::pow(10.0f, std::clamp(this->loudnessMatchGainDb, -18.0f, 18.0f) / 20.0f)
-                : 1.0f;
+            const double gainLin = isLufsMatch
+                ? std::pow(10.0, std::clamp(static_cast<double>(this->loudnessMatchGainDb), -18.0, 18.0) / 20.0)
+                : 1.0;
             for (uint32_t i = 0; i < size * 2u; ++i) {
-                buffer[i] = std::clamp(this->drySnapshotBuf[i] * gainLin, -0.995f, 0.995f);
+                buffer[i] = std::clamp(this->drySnapshotBuf[i] * gainLin, -0.995, 0.995);
             }
         }
 
@@ -558,7 +579,8 @@ calc_stats:
                     bCfg.frequency != this->lastEqSoloFreq ||
                     bCfg.q != this->lastEqSoloQ ||
                     bCfg.type != this->lastEqSoloType) {
-                    const uint32_t sr = (this->samplingRate >= 8000u) ? this->samplingRate : 48000u;
+                    const uint32_t curSr = this->samplingRate.load(std::memory_order_relaxed);
+                    const uint32_t sr = (curSr >= 8000u) ? curSr : 48000u;
                     MultiBiquad::FilterType auditionType = MultiBiquad::BAND_PASS;
                     if (bCfg.type == MultiBiquad::LOW_PASS || bCfg.type == MultiBiquad::LOW_SHELF) {
                         auditionType = MultiBiquad::LOW_PASS;
@@ -578,8 +600,8 @@ calc_stats:
                     this->lastEqSoloType = bCfg.type;
                 }
                 for (uint32_t i = 0; i < size * 2u; i += 2u) {
-                    buffer[i] = static_cast<float>(this->eqSoloFilterL.ProcessSample(buffer[i]));
-                    buffer[i + 1] = static_cast<float>(this->eqSoloFilterR.ProcessSample(buffer[i + 1]));
+                    buffer[i] = this->eqSoloFilterL.ProcessSample(buffer[i]);
+                    buffer[i + 1] = this->eqSoloFilterR.ProcessSample(buffer[i + 1]);
                 }
             }
         } else {
@@ -587,7 +609,6 @@ calc_stats:
         }
 
         // Studio Monitor Preview (Control Room Utility + 3-Band Solo + Dim)
-        // Applied post-limiter & pre-metering so ears + meters + stereometer match 1:1.
         const uint32_t mon = this->monitorMode.load(std::memory_order_relaxed);
         if (mon != this->lastMonitorMode) {
             this->lastMonitorMode = mon;
@@ -604,16 +625,16 @@ calc_stats:
         }
         if (mon != 0u && size > 0u) {
             switch (mon) {
-                case 1u: // Mono Sum (L+R)*0.5 — phase compatibility check
+                case 1u: // Mono Sum (L+R)*0.5
                     for (uint32_t i = 0; i < size * 2; i += 2) {
-                        const float m = 0.5f * (buffer[i] + buffer[i + 1]);
+                        const double m = 0.5 * (buffer[i] + buffer[i + 1]);
                         buffer[i] = m;
                         buffer[i + 1] = m;
                     }
                     break;
-                case 2u: // Side Solo (+S, -S) — hear stereo width / reverb / spatial FX only
+                case 2u: // Side Solo (+S, -S)
                     for (uint32_t i = 0; i < size * 2; i += 2) {
-                        const float s = 0.5f * (buffer[i] - buffer[i + 1]);
+                        const double s = 0.5 * (buffer[i] - buffer[i + 1]);
                         buffer[i] = s;
                         buffer[i + 1] = -s;
                     }
@@ -633,48 +654,34 @@ calc_stats:
                         buffer[i] = buffer[i + 1];
                     }
                     break;
-                case 6u: // Phase Invert Right (ØR)
+                case 6u: // Phase Invert Right
                     for (uint32_t i = 0; i < size * 2; i += 2) {
                         buffer[i + 1] = -buffer[i + 1];
                     }
                     break;
                 case 7u: { // Control Room DIM (-12 dB)
-                    constexpr float kDimGain = 0.25118864f;
-                    for (uint32_t i = 0; i < size * 2; ++i) {
-                        buffer[i] *= kDimGain;
-                    }
+                    constexpr double kDimGain = 0.2511886431509580;
+                    SimdDouble::ScaleDouble(buffer.data(), static_cast<size_t>(size) * 2u, kDimGain);
                     break;
                 }
                 case 8u: // Low Band Solo (< 250 Hz LR4)
                     for (uint32_t i = 0; i < size * 2; i += 2) {
-                        buffer[i] = static_cast<float>(
-                            this->monLoLp2L.ProcessSample(this->monLoLp1L.ProcessSample(buffer[i]))
-                        );
-                        buffer[i + 1] = static_cast<float>(
-                            this->monLoLp2R.ProcessSample(this->monLoLp1R.ProcessSample(buffer[i + 1]))
-                        );
+                        buffer[i] = this->monLoLp2L.ProcessSample(this->monLoLp1L.ProcessSample(buffer[i]));
+                        buffer[i + 1] = this->monLoLp2R.ProcessSample(this->monLoLp1R.ProcessSample(buffer[i + 1]));
                     }
                     break;
                 case 9u: // Mid Band Solo (250 Hz - 2.5 kHz LR4)
                     for (uint32_t i = 0; i < size * 2; i += 2) {
                         const double hpL = this->monLoHp2L.ProcessSample(this->monLoHp1L.ProcessSample(buffer[i]));
                         const double hpR = this->monLoHp2R.ProcessSample(this->monLoHp1R.ProcessSample(buffer[i + 1]));
-                        buffer[i] = static_cast<float>(
-                            this->monHiLp2L.ProcessSample(this->monHiLp1L.ProcessSample(hpL))
-                        );
-                        buffer[i + 1] = static_cast<float>(
-                            this->monHiLp2R.ProcessSample(this->monHiLp1R.ProcessSample(hpR))
-                        );
+                        buffer[i] = this->monHiLp2L.ProcessSample(this->monHiLp1L.ProcessSample(hpL));
+                        buffer[i + 1] = this->monHiLp2R.ProcessSample(this->monHiLp1R.ProcessSample(hpR));
                     }
                     break;
                 case 10u: // High Band Solo (> 2.5 kHz LR4)
                     for (uint32_t i = 0; i < size * 2; i += 2) {
-                        buffer[i] = static_cast<float>(
-                            this->monHiHp2L.ProcessSample(this->monHiHp1L.ProcessSample(buffer[i]))
-                        );
-                        buffer[i + 1] = static_cast<float>(
-                            this->monHiHp2R.ProcessSample(this->monHiHp1R.ProcessSample(buffer[i + 1]))
-                        );
+                        buffer[i] = this->monHiHp2L.ProcessSample(this->monHiHp1L.ProcessSample(buffer[i]));
+                        buffer[i + 1] = this->monHiHp2R.ProcessSample(this->monHiHp1R.ProcessSample(buffer[i + 1]));
                     }
                     break;
                 default:
@@ -682,10 +689,10 @@ calc_stats:
             }
         }
 
-        float outPeakL = 0.0f, outPeakR = 0.0f;
+        double outPeakL = 0.0, outPeakR = 0.0;
         for (uint32_t i = 0; i < size * 2; i += 2) {
-            float l = std::abs(buffer[i]);
-            float r = std::abs(buffer[i + 1]);
+            const double l = std::fabs(buffer[i]);
+            const double r = std::fabs(buffer[i + 1]);
             if (l > outPeakL) outPeakL = l;
             if (r > outPeakR) outPeakR = r;
         }
@@ -694,19 +701,17 @@ calc_stats:
         const double dspCpuUs =
             (double)(endTime.QuadPart - startTime.QuadPart) * 1000000.0 / this->perfFreq.QuadPart;
 
-        // Fast transient peak decay (28ms release) so 10ms block peaks are never
-        // dropped between 16.6ms (60 fps) GUI polls yet meters snap down sharply!
         const float srF = (this->samplingRate >= 8000u) ? (float)this->samplingRate : 48000.0f;
         const float blockDecay = expf(-(float)size / (srF * 0.028f));
-        this->peakEnvInL = std::max(inPeakL, this->peakEnvInL * blockDecay);
-        this->peakEnvInR = std::max(inPeakR, this->peakEnvInR * blockDecay);
-        this->peakEnvOutL = std::max(outPeakL, this->peakEnvOutL * blockDecay);
-        this->peakEnvOutR = std::max(outPeakR, this->peakEnvOutR * blockDecay);
+        this->peakEnvInL = std::max(static_cast<float>(inPeakL), this->peakEnvInL * blockDecay);
+        this->peakEnvInR = std::max(static_cast<float>(inPeakR), this->peakEnvInR * blockDecay);
+        this->peakEnvOutL = std::max(static_cast<float>(outPeakL), this->peakEnvOutL * blockDecay);
+        this->peakEnvOutR = std::max(static_cast<float>(outPeakR), this->peakEnvOutR * blockDecay);
 
-        const float blockMaxPeak = std::max(
+        const float blockMaxPeak = static_cast<float>(std::max(
             std::max(outPeakL, outPeakR),
             std::max(inPeakL, inPeakR)
-        );
+        ));
         const bool isStatsOwner =
             this->sharedStats != nullptr &&
             this->TryClaimStatsOwnership(blockMaxPeak, GetTickCount64());
@@ -746,10 +751,10 @@ calc_stats:
                 const uint32_t bandDecim = stereoDecim * 2u;
 
                 for (uint32_t i = 0; i < size; ++i) {
-                    const float sLf = buffer[i * 2];
-                    const float sRf = buffer[i * 2 + 1];
-                    const double sL = (double)sLf;
-                    const double sR = (double)sRf;
+                    const double sL = buffer[i * 2];
+                    const double sR = buffer[i * 2 + 1];
+                    const float sLf = static_cast<float>(sL);
+                    const float sRf = static_cast<float>(sR);
 
                     // RMS & VU
                     const double sqL = sL * sL;
@@ -805,23 +810,29 @@ calc_stats:
                     }
                 }
 
-                const bool fftL = this->visualizerL.process(buffer.data(), size, 2, 0, this->samplingRate);
-                const bool fftR = this->visualizerR.process(buffer.data(), size, 2, 1, this->samplingRate);
-                const bool fftPre = this->preVisualizer.process(
-                    this->drySnapshotBuf.data(), size, 2, -1, this->samplingRate
-                );
-                if (fftPre) {
-                    float dummyPeaks[128];
-                    this->preVisualizer.getBandsAndPeaks(this->cachedPreFxBands.data(), dummyPeaks);
-                }
-                if (fftL || fftR) {
-                    Visualizer::computeMidSideBands(
-                        this->visualizerL,
-                        this->visualizerR,
-                        this->cachedMidBands.data(),
-                        this->cachedSideBands.data(),
-                        (int)this->samplingRate
+                // Convert 64-bit output & dry snapshot into single preallocated float32
+                // scratch sequentially for UI Visualizer pffft (zero RT heap allocations).
+                if (this->vizScratchBuf.size() >= stereoSamples) {
+                    SimdDouble::ConvertDoubleToFloat(this->vizScratchBuf.data(), buffer.data(), stereoSamples);
+                    const bool fftL = this->visualizerL.process(this->vizScratchBuf.data(), size, 2, 0, this->samplingRate);
+                    const bool fftR = this->visualizerR.process(this->vizScratchBuf.data(), size, 2, 1, this->samplingRate);
+                    SimdDouble::ConvertDoubleToFloat(this->vizScratchBuf.data(), this->drySnapshotBuf.data(), stereoSamples);
+                    const bool fftPre = this->preVisualizer.process(
+                        this->vizScratchBuf.data(), size, 2, -1, this->samplingRate
                     );
+                    if (fftPre) {
+                        float dummyPeaks[128];
+                        this->preVisualizer.getBandsAndPeaks(this->cachedPreFxBands.data(), dummyPeaks);
+                    }
+                    if (fftL || fftR) {
+                        Visualizer::computeMidSideBands(
+                            this->visualizerL,
+                            this->visualizerR,
+                            this->cachedMidBands.data(),
+                            this->cachedSideBands.data(),
+                            (int)this->samplingRate
+                        );
+                    }
                 }
 
                 QueryPerformanceCounter(&vizEnd);
@@ -911,20 +922,20 @@ calc_stats:
 
                     // Rising-edge zero-crossing triggered waveform for crisp Oscilloscope
                     int triggerIdxL = -1;
-                    const float triggerThreshold = 0.005f;
+                    constexpr double triggerThreshold = 0.005;
                     for (int i = 0; i < (int)size - 128; i++) {
-                        float current = buffer[i * 2];
-                        float next = buffer[(i + 1) * 2];
-                        if (current < 0.0f && next >= 0.0f && (next - current) > triggerThreshold) {
+                        const double current = buffer[i * 2];
+                        const double next = buffer[(i + 1) * 2];
+                        if (current < 0.0 && next >= 0.0 && (next - current) > triggerThreshold) {
                             triggerIdxL = i;
                             break;
                         }
                     }
                     if (triggerIdxL == -1) {
                         for (int i = 0; i < (int)size - 128; i++) {
-                            float current = buffer[i * 2];
-                            float next = buffer[(i + 1) * 2];
-                            if (current < 0.0f && next >= 0.0f) {
+                            const double current = buffer[i * 2];
+                            const double next = buffer[(i + 1) * 2];
+                            if (current < 0.0 && next >= 0.0) {
                                 triggerIdxL = i;
                                 break;
                             }
@@ -935,8 +946,8 @@ calc_stats:
                     for (int i = 0; i < 128; i++) {
                         const int idx = triggerIdxL + i;
                         if (idx < (int)size) {
-                            this->sharedStats->waveformL[i] = buffer[idx * 2];
-                            this->sharedStats->waveformR[i] = buffer[idx * 2 + 1];
+                            this->sharedStats->waveformL[i] = static_cast<float>(buffer[idx * 2]);
+                            this->sharedStats->waveformR[i] = static_cast<float>(buffer[idx * 2 + 1]);
                         } else {
                             this->sharedStats->waveformL[i] = 0.0f;
                             this->sharedStats->waveformR[i] = 0.0f;
@@ -975,7 +986,7 @@ calc_stats:
 
     } catch (...) {
         VIPER_LOGE("Exception caught in ViPER::process! Bypassing block.");
-        memset(buffer.data(), 0, size * 2 * sizeof(float));
+        SimdDouble::ZeroDouble(buffer.data(), stereoSamples);
     }
 }
 
@@ -1103,7 +1114,18 @@ void ViPER::UpdateStreamTelemetry(
     const uint32_t quantumFrames = (frames > 0u) ? frames : maxFrames;
     const double quantumMs =
         (sampleRate > 0u) ? (static_cast<double>(quantumFrames) * 1000.0 / static_cast<double>(sampleRate)) : 10.0;
-    uint32_t flags = VIPER_STREAM_FLAG_FLOAT32_MIX;
+    uint32_t flags = VIPER_STREAM_FLAG_FLOAT32_MIX | VIPER_STREAM_FLAG_DOUBLE64_DSP;
+    switch (SimdDouble::DetectSimdTier()) {
+        case SimdDouble::SimdTier::Avx512:
+            flags |= VIPER_STREAM_FLAG_SIMD_AVX512;
+            break;
+        case SimdDouble::SimdTier::Avx2:
+            flags |= VIPER_STREAM_FLAG_SIMD_AVX2;
+            break;
+        case SimdDouble::SimdTier::Sse2:
+        default:
+            break;
+    }
     if (streamActive) flags |= VIPER_STREAM_FLAG_ACTIVE;
     if (inPlace) flags |= VIPER_STREAM_FLAG_INPLACE;
     if (quantumMs > 12.0) {
@@ -2458,8 +2480,8 @@ void ViPER::resetAllEffects() {
 }
 
 void ViPER::SetSamplingRate(uint32_t rate) {
-    if (rate >= 8000u && this->samplingRate != rate) {
-        this->samplingRate = rate;
+    if (rate >= 8000u && this->samplingRate.load(std::memory_order_acquire) != rate) {
+        this->samplingRate.store(rate, std::memory_order_release);
         ConfigureMeterFilters();
         ResetMeterState();
     }
@@ -2469,6 +2491,12 @@ bool ViPER::LoadConvolverKernelDirect(
     const float *samples, uint32_t frameCount, uint32_t channels, uint32_t crc
 ) {
     return this->convolver.LoadKernelDirect(samples, frameCount, channels, crc);
+}
+
+bool ViPER::LoadConvolverKernelDirectDouble(
+    const double *samples, uint32_t frameCount, uint32_t channels, uint32_t crc
+) {
+    return this->convolver.LoadKernelDirectDouble(samples, frameCount, channels, crc);
 }
 
 void ViPER::UnloadConvolverKernel() {
@@ -2484,13 +2512,14 @@ bool ViPER::LoadArbEqConfig(const std::string &eqStr, bool linearPhase) {
         this->arbEqConvolver.UnloadKernel();
         return true;
     }
-    std::vector<float> ir =
-        ArbEqWrapper::GenerateIR(eqStr, static_cast<float>(this->samplingRate), linearPhase);
+    const uint32_t sr = this->samplingRate.load(std::memory_order_acquire);
+    std::vector<double> ir =
+        ArbEqWrapper::GenerateIRDouble(eqStr, static_cast<double>(sr), linearPhase);
     if (ir.empty()) {
-        VIPER_LOGW("ArbEq: GenerateIR produced empty kernel");
+        VIPER_LOGW("ArbEq: GenerateIRDouble produced empty kernel");
         return false;
     }
-    return this->arbEqConvolver.LoadKernelDirect(
+    return this->arbEqConvolver.LoadKernelDirectDouble(
         ir.data(), static_cast<uint32_t>(ir.size()), 1, 0
     );
 }
@@ -2504,7 +2533,8 @@ bool ViPER::LoadLiveprogScript(const std::string &script, LiveprogCompileReport 
         }
         return true;
     }
-    return this->liveprog.loadScript(script, static_cast<int>(this->samplingRate), outReport);
+    const uint32_t sr = this->samplingRate.load(std::memory_order_acquire);
+    return this->liveprog.loadScript(script, static_cast<int>(sr), outReport);
 }
 
 void ViPER::LoadDdcCoeffs(uint32_t floatCountPerSR, const float *c441, const float *c48) {
@@ -2514,7 +2544,8 @@ void ViPER::LoadDdcCoeffs(uint32_t floatCountPerSR, const float *c441, const flo
 }
 
 void ViPER::ConfigureMeterFilters() {
-    const uint32_t sr = (this->samplingRate >= 8000u) ? this->samplingRate : 48000u;
+    const uint32_t curSr = this->samplingRate.load(std::memory_order_acquire);
+    const uint32_t sr = (curSr >= 8000u) ? curSr : 48000u;
 
     // Exact bilinear ITU-R BS.1770-4 K-weighting for arbitrary Fs (8..768 kHz)
     KWeighting::Configure(

@@ -1,16 +1,24 @@
 #include "AdaptiveBuffer.h"
+#include "simd/SimdDouble.h"
 #include <cstring>
 
 AdaptiveBuffer::AdaptiveBuffer(uint32_t channels, uint32_t length) {
     this->channels = channels;
     this->length = length;
-    this->buffer = std::vector<float>(channels * length);
+    this->buffer = std::vector<double>(static_cast<size_t>(channels) * length, 0.0);
     this->offset = 0;
+}
+
+void AdaptiveBuffer::ReserveFrames(uint32_t maxFrames) {
+    if (maxFrames > this->length) {
+        this->buffer.resize(static_cast<size_t>(maxFrames) * this->channels, 0.0);
+        this->length = maxFrames;
+    }
 }
 
 void AdaptiveBuffer::FlushBuffer() {
     this->offset = 0;
-    std::fill(this->buffer.begin(), this->buffer.end(), 0.0f);
+    SimdDouble::ZeroDouble(this->buffer.data(), this->buffer.size());
 }
 
 uint32_t AdaptiveBuffer::GetBufferLength() const {
@@ -21,7 +29,7 @@ uint32_t AdaptiveBuffer::GetBufferOffset() const {
     return this->offset;
 }
 
-float *AdaptiveBuffer::GetBuffer() {
+double *AdaptiveBuffer::GetBuffer() {
     return this->buffer.data();
 }
 
@@ -29,31 +37,29 @@ uint32_t AdaptiveBuffer::GetChannels() const {
     return this->channels;
 }
 
-void AdaptiveBuffer::PanFrames(float left, float right) {
-    if (this->channels == 2) {
-        for (uint32_t i = 0; i < this->offset * this->channels; i++) {
-            if (i % 2 == 0) {
-                this->buffer[i] = this->buffer[i] * left;
-            } else {
-                this->buffer[i] = this->buffer[i] * right;
-            }
-        }
+void AdaptiveBuffer::PanFrames(double left, double right) {
+    if (this->channels == 2u && this->offset > 0u) {
+        SimdDouble::PanStereoDouble(this->buffer.data(), this->offset, left, right);
     }
 }
 
-int AdaptiveBuffer::PopFrames(float *frames, uint32_t length) {
+int AdaptiveBuffer::PopFrames(double *frames, uint32_t length) {
     if (this->offset < length) {
         return 0;
     }
 
-    if (length != 0) {
-        memcpy(frames, this->buffer.data(), length * this->channels * sizeof(float));
+    if (length != 0u) {
+        memcpy(
+            frames,
+            this->buffer.data(),
+            static_cast<size_t>(length) * this->channels * sizeof(double)
+        );
         this->offset = this->offset - length;
-        if (this->offset != 0) {
+        if (this->offset != 0u) {
             memmove(
                 this->buffer.data(),
-                this->buffer.data() + (length * this->channels),
-                this->offset * this->channels * sizeof(float)
+                this->buffer.data() + static_cast<size_t>(length) * this->channels,
+                static_cast<size_t>(this->offset) * this->channels * sizeof(double)
             );
         }
     }
@@ -61,17 +67,17 @@ int AdaptiveBuffer::PopFrames(float *frames, uint32_t length) {
     return 1;
 }
 
-int AdaptiveBuffer::PushFrames(const float *frames, uint32_t length) {
-    if (length != 0) {
+int AdaptiveBuffer::PushFrames(const double *frames, uint32_t length) {
+    if (length != 0u) {
         if (this->offset + length > this->length) {
-            buffer.resize((this->offset + length) * this->channels);
+            this->buffer.resize(static_cast<size_t>(this->offset + length) * this->channels);
             this->length = this->offset + length;
         }
 
         memcpy(
-            this->buffer.data() + (this->offset * this->channels),
+            this->buffer.data() + static_cast<size_t>(this->offset) * this->channels,
             frames,
-            length * this->channels * sizeof(float)
+            static_cast<size_t>(length) * this->channels * sizeof(double)
         );
         this->offset = this->offset + length;
     }
@@ -81,23 +87,26 @@ int AdaptiveBuffer::PushFrames(const float *frames, uint32_t length) {
 
 int AdaptiveBuffer::PushZero(uint32_t length) {
     if (this->offset + length > this->length) {
-        buffer.resize((this->offset + length) * this->channels);
+        this->buffer.resize(static_cast<size_t>(this->offset + length) * this->channels);
         this->length = this->offset + length;
     }
 
-    memset(
-        this->buffer.data() + (this->offset * this->channels),
-        0,
-        length * this->channels * sizeof(float)
+    SimdDouble::ZeroDouble(
+        this->buffer.data() + static_cast<size_t>(this->offset) * this->channels,
+        static_cast<size_t>(length) * this->channels
     );
     this->offset = this->offset + length;
 
     return 1;
 }
 
-void AdaptiveBuffer::ScaleFrames(float scale) {
-    for (uint32_t i = 0; i < this->offset * this->channels; i++) {
-        this->buffer[i] = this->buffer[i] * scale;
+void AdaptiveBuffer::ScaleFrames(double scale) {
+    if (this->offset > 0u) {
+        SimdDouble::ScaleDouble(
+            this->buffer.data(),
+            static_cast<size_t>(this->offset) * this->channels,
+            scale
+        );
     }
 }
 

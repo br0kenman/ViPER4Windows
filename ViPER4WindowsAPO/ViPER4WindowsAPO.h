@@ -109,7 +109,7 @@ private:
 
     std::unique_ptr<ViPER> mEngine;
     std::mutex mEngineLock;
-    std::vector<float> mProcessBuffer;
+    std::vector<double> mProcessBuffer;
 
     HANDLE mMapFile = nullptr;
     ViPERSharedParams *mSharedParams = nullptr;

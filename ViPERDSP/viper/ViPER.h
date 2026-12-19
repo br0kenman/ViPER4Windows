@@ -1,5 +1,9 @@
 #pragma once
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "../include/ViPERParams.h"
 #include "effects/AnalogX.h"
 #include "effects/BS2B.h"
@@ -50,7 +54,8 @@ public:
     ViPER();
     ~ViPER();
 
-    void process(std::vector<float> &buffer, uint32_t size);
+    void PrepareForMaxFrames(uint32_t maxFrames);
+    void process(std::vector<double> &buffer, uint32_t size);
     void DispatchCommand(
         int param,
         int val1,
@@ -68,6 +73,9 @@ public:
     // preparation and microsecond swap).
     bool LoadConvolverKernelDirect(
         const float *samples, uint32_t frameCount, uint32_t channels, uint32_t crc
+    );
+    bool LoadConvolverKernelDirectDouble(
+        const double *samples, uint32_t frameCount, uint32_t channels, uint32_t crc
     );
     void UnloadConvolverKernel();
     void SetConvolverGainDb(float gainDb);
@@ -109,7 +117,7 @@ public:
     );
 
     void SetSamplingRate(uint32_t rate);
-    uint32_t GetSamplingRate() const { return samplingRate; }
+    uint32_t GetSamplingRate() const { return samplingRate.load(std::memory_order_acquire); }
     uint64_t GetProcessedFrames() const { return processFrameCount; }
     uint32_t GetConvolverKernelID() { return convolver.GetKernelID(); }
     bool IsCurrentStatsOwner() const;
@@ -120,7 +128,7 @@ private:
     void ResetMeterState();
 
     uint64_t processFrameCount;
-    uint32_t samplingRate;
+    std::atomic<uint32_t> samplingRate;
     Visualizer visualizerL;
     Visualizer visualizerR;
     Visualizer preVisualizer; // Mono-summed dry input FFT for #7 Pre/Post EQ & #11 Delta curve
@@ -239,7 +247,9 @@ private:
     // #3 Loudness-Matched Dry/Wet Bypass
     std::atomic<bool> loudnessMatchEnabled{false};
     std::atomic<bool> dryBypassActive{false};
-    std::vector<float> drySnapshotBuf;
+    std::vector<double> drySnapshotBuf;
+    // Preallocated float32 scratch reused sequentially by Visualizer (wet & dry FFT)
+    std::vector<float> vizScratchBuf;
     // #6 Configurable 8-Stage DSP Signal-Chain Router
     std::array<uint8_t, 8> dspChainOrder{0, 1, 2, 3, 4, 5, 6, 7};
     std::array<float, 8> stagePeakDb{-96.f, -96.f, -96.f, -96.f, -96.f, -96.f, -96.f, -96.f};
@@ -259,7 +269,7 @@ private:
     bool liveprogEnabled{false};
     bool prevConvolverPathActive{false};
 
-    float frameScale;
-    float leftPan;
-    float rightPan;
+    double frameScale;
+    double leftPan;
+    double rightPan;
 };

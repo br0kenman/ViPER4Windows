@@ -5,22 +5,8 @@
 #include <mutex>
 #include <string>
 
-// Forward declare the EEL2 C API
-extern "C" {
-    typedef void *NSEEL_VMCTX;
-    typedef void *NSEEL_CODEHANDLE;
-    void NSEEL_start();
-    void NSEEL_quit();
-    NSEEL_VMCTX NSEEL_VM_alloc();
-    void NSEEL_VM_SetFunctionValidator(NSEEL_VMCTX ctx, const char *(*validateFunc)(const char *fn_name, void *user), void *user);
-    void NSEEL_VM_free(NSEEL_VMCTX ctx);
-    float *NSEEL_VM_regvar(NSEEL_VMCTX ctx, const char *name);
-    NSEEL_CODEHANDLE NSEEL_code_compile(NSEEL_VMCTX ctx, const char *code, int lineoffs);
-    NSEEL_CODEHANDLE NSEEL_code_compile_ex(NSEEL_VMCTX ctx, const char *code, int lineoffs, int flags);
-    char *NSEEL_code_getcodeerror(NSEEL_VMCTX ctx);
-    void NSEEL_code_execute(NSEEL_CODEHANDLE code);
-    void NSEEL_code_free(NSEEL_CODEHANDLE code);
-}
+typedef void *NSEEL_VMCTX;
+typedef void *NSEEL_CODEHANDLE;
 
 struct LiveprogCompileReport {
     int32_t statusCode = 0; // 0=OK, -1=compile error, -2=missing @sample, -3=VM alloc fail
@@ -36,7 +22,9 @@ public:
     ~LiveprogWrapper();
 
     bool loadScript(const std::string &scriptData, int initialSampleRate = 48000, LiveprogCompileReport *outReport = nullptr);
-    void process(float *samples, int numSamples, int channels, int sampleRate);
+    // Converts 64-bit double bus <-> 32-bit float EEL_VM registers cleanly
+    // (JamesDSP EEL_VM operates internally in 32-bit float).
+    void process(double *samples, int numSamples, int channels, int sampleRate);
     void reset();
     LiveprogCompileReport getLastReport() const;
 

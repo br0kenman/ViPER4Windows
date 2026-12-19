@@ -1,4 +1,4 @@
-# Architecture: ViPER4Windows v2.0.2 (Studio Console Edition)
+# Architecture: ViPER4Windows v2.1.0 (Studio Console Edition)
 
 High-level technical architecture of the 64-bit Windows Audio Processing Object (APO) driver, lock-free shared-memory IPC layer, native Win32/WASAPI desktop bridge, and Flutter Studio Console. For full upstream open-source attribution, see [`../CREDITS.md`](../CREDITS.md).
 
@@ -27,11 +27,14 @@ High-level technical architecture of the 64-bit Windows Audio Processing Object 
               ▼                                                 │              │
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │            ViPER4WindowsAPO.dll (64-bit COM MFX APO in audiodg.exe)          │
-│  • Native 32-bit Float Hi-Res pipeline (44.1 kHz – 768 kHz)                  │
-│  • MMCSS "Audio" Priority Watcher • FTZ/DAZ Denormal Guard                   │
-│  • ViPERDSP static library: 3-Phase Mastering PEQ, DynamicEQ, ArbEQ,         │
-│    Convolver, ViPER-DDC, Liveprog (EEL2 VM w/ SEH + File-I/O Sandbox),       │
-│    BS2B, QuadricTube, ISO 226, LR4 Bass Mono, 4× True-Peak ISP Limiter       │
+│  • WASAPI 32-bit Float boundary <-> End-to-End 64-bit Double Internal Bus    │
+│  • Runtime-Dispatched SIMD: SSE2 / AVX2+FMA3 / AVX-512 (Isolated TUs, /GL-)  │
+│  • Self-Contained DoubleFft + PConvDouble (Zero External DLLs, 10ms Swap)    │
+│  • MMCSS "Audio" Priority Watcher • Scoped FTZ/DAZ Guard • /fp:precise       │
+│  • ViPERDSP static library: 64-bit 3-Phase Mastering PEQ (2×2 M/S Linear     │
+│    FIR), DynamicEQ, ArbEQ, Convolver, ViPER-DDC, Liveprog (32-bit float      │
+│    EEL2 VM w/ SEH + File-I/O Sandbox), BS2B, QuadricTube, ISO 226, LR4 Bass  │
+│    Mono, 4× True-Peak ISP Limiter + 53-bit Shaped Dither                     │
 └──────────────────────────────────────────────────────────────────────────────┘
               ▲                                                 ▲
               │ BulkData v2 (8 MB 4-slot lock-free seqlock)     │
@@ -52,9 +55,9 @@ High-level technical architecture of the 64-bit Windows Audio Processing Object 
 
 ### 2.2 Shared Memory Stats v4 (APO → GUI)
 - **Mapping**: `Global\ViPER4Windows_Stats_v4`
-- **Layout**: **9916 bytes** (`static_assert` verified in `ViPER4WindowsAPO/SharedStats.h`), 3-attempt lock-free seqlock read in `SharedStatsService.read()` returning zero-boxing `Float32List` views.
+- **Layout**: **9916 bytes** (`static_assert` verified in `ViPER4WindowsAPO/SharedStats.h`), 5-attempt lock-free seqlock read in `SharedStatsService.read()` returning zero-boxing `Float32List` views.
 - **Telemetry**:
-  - Peak/RMS/VU (L/R), ITU-R BS.1770-4 Momentary & Short-Term LUFS, 4× True-Peak L/R + Limiter Gain Reduction (`truePeakGrDb`), active multi-APO owner arbitration.
+  - Peak/RMS/VU (L/R), ITU-R BS.1770-4 Momentary & Short-Term LUFS, 4× True-Peak L/R + Limiter Gain Reduction (`truePeakGrDb`), active multi-APO owner arbitration, and `streamFlags` bits 7–9 reporting 64-bit internal DSP (`FLOAT64_DSP`) + active runtime SIMD tier (`SSE2` / `AVX2+FMA` / `AVX512`).
   - 128 log-spaced frequency bands for L, R, Mid, Side, Peaks L/R, and Pre-FX (`preFxBands`).
   - Waveform L/R, continuous untriggered stereo ring (`stereoL/R`), 3-band Linkwitz-Riley stereo clouds (`stereoLow/Mid/High`), 3-band + overall phase correlation, and DSP/Viz CPU telemetry.
 - **Zero-Wakeup Sleep**: Minimizing to tray or launching with `--autostart` cancels the 16 ms SHM poll timer and pauses the APO FFT heartbeat (`setUiVisible(false)`).
@@ -91,8 +94,10 @@ High-level technical architecture of the 64-bit Windows Audio Processing Object 
 
 ---
 
-## 5. DSP Effect Lifecycle (`ViPERDSP/viper/effects/`)
+## 5. DSP Effect Lifecycle & 64-bit Double Precision (`ViPERDSP/viper/`)
 
+- **64-bit Internal Audio Bus & Runtime SIMD (`utils/simd/SimdDouble.*`)**: `CViPER4WindowsMFX::APOProcess` converts WASAPI 32-bit `float` frames into a preallocated `std::vector<double>` chunk buffer (`SimdDouble::ConvertFloatToDouble`), runs the full 64-bit `ViPER::process` chain inside a `ScopedFtzDazGuard` RAII MXCSR guard (strictly after `mChildRT` returns), and converts back to 32-bit `float` (`SimdDouble::ConvertDoubleToFloat`) with zero real-time heap allocations. `SimdDoubleAvx2.cpp` (`/arch:AVX2`, `/GL-`) and `SimdDoubleAvx512.cpp` (`/arch:AVX512`, `/GL-`) export zero-STL `extern "C"` leaf kernels dispatched after full CPUID + OS `XCR0` validation so SSE2-only CPUs never execute VEX/EVEX instructions.
 - Every effect class calls `Reset()` on both enable and disable transitions so stale delay lines and filter states flush immediately within one audio callback (~10 ms).
-- Zero-latency partitioned overlap-save `Convolver` & `VHE` (`PConvSingle`) support 1-ch, 2-ch stereo, and 4-ch true-stereo (`LL/LR/RL/RR`) IRs with CRC deduplication and zero real-time heap allocations.
-- `LiveprogWrapper` runs `EEL_VM` (`e914b46`) with `NSEEL_RAM_ITEMSPERBLOCK` bounds checks, `ValidateApoEelFunction` file-I/O sandboxing, `std::isfinite` output clamping, and x64 SEH crash containment inside `audiodg.exe`.
+- Zero-latency partitioned overlap-save `Convolver` & `VHE` (`PConvDouble` + `DoubleFft`) support 1-ch, 2-ch stereo, and 4-ch true-stereo (`LL/LR/RL/RR`) IRs with invariant `tailAccum` partition caching, 64-bit Lanczos-3 resampling, 3-slot lock-minimized 10 ms cosine crossfade swapping (`activeState` / `fadingOutState` / `retiredState`), CRC deduplication, and zero real-time heap allocations or frees.
+- `ParametricEQ` Linear-Phase mode builds a 1024-tap symmetric 64-bit `double` FIR kernel off-RT and processes stereo blocks via fused 2×2 frequency-domain Mid/Side matrix convolution (`[H_LL, H_LR; H_RL, H_RR]`) using `DoubleFft` with zero RT allocations.
+- `LiveprogWrapper` runs `EEL_VM` (`e914b46`) internally in 32-bit `float` (`NSEEL_VM_regvar` ABI) with clean `double <-> float` conversion and finite-value clamping, `NSEEL_RAM_ITEMSPERBLOCK` bounds checks, `ValidateApoEelFunction` file-I/O sandboxing, and x64 SEH crash containment inside `audiodg.exe`.

@@ -77,19 +77,16 @@ void FletcherMunson::RefreshFilters() {
     this->midDipR.RefreshFilter(MultiBiquad::PEAK, this->currentMidDipDb, 3100.0f, sr, 0.90f, false);
 }
 
-void FletcherMunson::Process(float *samples, uint32_t size) {
+void FletcherMunson::Process(double *samples, uint32_t size) {
     if (!this->enable || size == 0 || this->currentBassDb < 0.02f) return;
 
     for (uint32_t i = 0; i < size * 2; i += 2) {
-        double l = static_cast<double>(samples[i]);
-        double r = static_cast<double>(samples[i + 1]);
-        l = this->lowShelfL.ProcessSample(l);
-        r = this->lowShelfR.ProcessSample(r);
-        l = this->midDipL.ProcessSample(l);
-        r = this->midDipR.ProcessSample(r);
-        l = this->highShelfL.ProcessSample(l);
-        r = this->highShelfR.ProcessSample(r);
-        samples[i] = static_cast<float>(l);
-        samples[i + 1] = static_cast<float>(r);
+        double l = samples[i];
+        double r = samples[i + 1];
+        MultiBiquad::ProcessStereoPair(this->lowShelfL, this->lowShelfR, l, r);
+        MultiBiquad::ProcessStereoPair(this->midDipL, this->midDipR, l, r);
+        MultiBiquad::ProcessStereoPair(this->highShelfL, this->highShelfR, l, r);
+        samples[i] = l;
+        samples[i + 1] = r;
     }
 }

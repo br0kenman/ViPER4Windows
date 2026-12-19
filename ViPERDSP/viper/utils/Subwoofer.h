@@ -7,8 +7,8 @@ class Subwoofer {
 public:
     Subwoofer();
 
-    void Process(float *samples, uint32_t size);
-    void SetBassGain(uint32_t samplingRate, float gainDb);
+    void Process(double *samples, uint32_t size);
+    void SetBassGain(uint32_t samplingRate, double gainDb);
 
 private:
     MultiBiquad peak[2];

@@ -3,12 +3,12 @@
 #include <cstdint>
 
 typedef struct {
-    float lower_angle;
-    float upper_angle;
+    double lower_angle;
+    double upper_angle;
 
-    float in[3];
-    float x[4];
-    float y[4];
+    double in[3];
+    double x[4];
+    double y[4];
 } channel;
 
 class PolesFilter {
@@ -19,9 +19,9 @@ public:
 
     void UpdateCoeff();
 
-    void DoFilterLeft(float sample, float *out1, float *out2, float *out3);
+    void DoFilterLeft(double sample, double *out1, double *out2, double *out3);
 
-    void DoFilterRight(float sample, float *out1, float *out2, float *out3);
+    void DoFilterRight(double sample, double *out1, double *out2, double *out3);
 
     void SetPassFilter(uint32_t lower_freq, uint32_t upper_freq);
 

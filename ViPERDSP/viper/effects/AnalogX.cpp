@@ -16,7 +16,7 @@ AnalogX::AnalogX() {
     Reset();
 }
 
-void AnalogX::Process(float *samples, uint32_t size) {
+void AnalogX::Process(double *samples, uint32_t size) {
     if (!this->enable || size == 0) return;
 
     // Smooth 10ms dry->wet crossfade after Reset/Enable instead of the old
@@ -39,12 +39,12 @@ void AnalogX::Process(float *samples, uint32_t size) {
 
         if (this->freqRange < fadeFrames) {
             const double w = static_cast<double>(this->freqRange) / static_cast<double>(fadeFrames);
-            samples[i * 2] = static_cast<float>(inL + w * (outL - inL));
-            samples[i * 2 + 1] = static_cast<float>(inR + w * (outR - inR));
+            samples[i * 2] = inL + w * (outL - inL);
+            samples[i * 2 + 1] = inR + w * (outR - inR);
             this->freqRange++;
         } else {
-            samples[i * 2] = static_cast<float>(outL);
-            samples[i * 2 + 1] = static_cast<float>(outR);
+            samples[i * 2] = outL;
+            samples[i * 2 + 1] = outR;
         }
     }
 }

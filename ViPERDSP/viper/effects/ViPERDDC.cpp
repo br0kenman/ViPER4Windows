@@ -1,28 +1,31 @@
 #include "ViPERDDC.h"
 #include "../../include/log.h"
 #include "../constants.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 
 ViPERDDC::ViPERDDC() :
     enable(false),
     setCoeffsOk(false),
     samplingRate(VIPER_DEFAULT_SAMPLING_RATE),
     arrSize(0),
-    wetMix(0.0f) {}
+    wetMix(0.0) {}
 
 bool ViPERDDC::IsValidSection(const SosSection &s) {
     if (!std::isfinite(s.b0) || !std::isfinite(s.b1) || !std::isfinite(s.b2)
         || !std::isfinite(s.a1) || !std::isfinite(s.a2)) {
         return false;
     }
-    // Jury stability check for 1 - a1*z^-1 - a2*z^-2 (d1 = -a1, d2 = -a2):
-    // |d2| < 1 and |d1| < 1 + d2. Allow tiny tolerance around unit circle for
-    // extreme high-Q DDC filters but reject clearly unstable/explosive poles.
+    // Strict Jury stability check for 1 - a1*z^-1 - a2*z^-2 (d1 = -a1, d2 = -a2):
+    // In 64-bit double precision, all stable poles satisfy |d2| < 1 and |d1| < 1 + d2.
     const double d1 = -s.a1;
     const double d2 = -s.a2;
-    if (std::fabs(d2) > 1.0001) return false;
-    if (std::fabs(d1) > 1.0 + d2 + 0.0002) return false;
+    if (std::fabs(d2) >= 1.0) return false;
+    if (std::fabs(d1) >= 1.0 + d2) return false;
     return true;
 }
 
@@ -83,23 +86,52 @@ void ViPERDDC::RebuildActiveCoeffs() {
     }
 }
 
-void ViPERDDC::Process(float *samples, uint32_t size) {
+void ViPERDDC::Process(double *samples, uint32_t size) {
     if (!this->setCoeffsOk || this->arrSize == 0 || this->activeCoeffs.empty()) return;
-    if (!this->enable && this->wetMix <= 1e-4f) return;
+    if (!this->enable && this->wetMix <= 1e-6) return;
 
-    const float targetMix = this->enable ? 1.0f : 0.0f;
-    const float rampStep =
-        1.0f / std::max(1.0f, static_cast<float>(this->samplingRate) * 0.010f); // 10ms fade
+    const double targetMix = this->enable ? 1.0 : 0.0;
+    const double rampStep =
+        1.0 / std::max(1.0, static_cast<double>(this->samplingRate) * 0.010); // 10ms fade
     const uint32_t count = this->arrSize;
 
     for (uint32_t i = 0; i < size * 2; i += 2) {
-        const float dryL = samples[i];
-        const float dryR = samples[i + 1];
-        double sampleL = static_cast<double>(dryL);
-        double sampleR = static_cast<double>(dryR);
+        const double dryL = samples[i];
+        const double dryR = samples[i + 1];
+        double sampleL = dryL;
+        double sampleR = dryR;
 
-        // Double-precision Direct Form II Transposed cascade:
-        // immune to 32-bit float pole quantization at a2 ~= 0.99999999999995.
+        // 64-bit double Direct Form II Transposed stereo pair (SSE2 __m128d):
+        // immune to float32 pole quantization at a2 ~= 0.99999999999995.
+#if defined(_M_X64) || defined(__x86_64__)
+        __m128d s = _mm_set_pd(dryR, dryL);
+        for (uint32_t j = 0; j < count; ++j) {
+            const SosSection &c = this->activeCoeffs[j];
+            const __m128d z1 = _mm_set_pd(z1R[j], z1L[j]);
+            const __m128d z2 = _mm_set_pd(z2R[j], z2L[j]);
+            const __m128d out = _mm_add_pd(_mm_mul_pd(_mm_set1_pd(c.b0), s), z1);
+            const __m128d nz1 = _mm_add_pd(
+                _mm_add_pd(_mm_mul_pd(_mm_set1_pd(c.b1), s), _mm_mul_pd(_mm_set1_pd(c.a1), out)),
+                z2
+            );
+            const __m128d nz2 = _mm_add_pd(
+                _mm_mul_pd(_mm_set1_pd(c.b2), s),
+                _mm_mul_pd(_mm_set1_pd(c.a2), out)
+            );
+            alignas(16) double tmp1[2], tmp2[2];
+            _mm_store_pd(tmp1, nz1);
+            _mm_store_pd(tmp2, nz2);
+            z1L[j] = tmp1[0];
+            z1R[j] = tmp1[1];
+            z2L[j] = tmp2[0];
+            z2R[j] = tmp2[1];
+            s = out;
+        }
+        alignas(16) double res[2];
+        _mm_store_pd(res, s);
+        sampleL = res[0];
+        sampleR = res[1];
+#else
         for (uint32_t j = 0; j < count; ++j) {
             const SosSection &c = this->activeCoeffs[j];
 
@@ -113,6 +145,7 @@ void ViPERDDC::Process(float *samples, uint32_t size) {
             z2R[j] = c.b2 * sampleR + c.a2 * outR;
             sampleR = outR;
         }
+#endif
 
         if (!std::isfinite(sampleL) || !std::isfinite(sampleR)) {
             Reset();
@@ -126,9 +159,9 @@ void ViPERDDC::Process(float *samples, uint32_t size) {
             this->wetMix = std::max(targetMix, this->wetMix - rampStep);
         }
 
-        const float w = this->wetMix;
-        samples[i] = dryL + w * (static_cast<float>(sampleL) - dryL);
-        samples[i + 1] = dryR + w * (static_cast<float>(sampleR) - dryR);
+        const double w = this->wetMix;
+        samples[i] = dryL + w * (sampleL - dryL);
+        samples[i + 1] = dryR + w * (sampleR - dryR);
     }
 }
 
@@ -211,14 +244,14 @@ void ViPERDDC::SetCoeffs(
 
     this->setCoeffsOk = true;
     RebuildActiveCoeffs();
-    this->wetMix = this->enable ? 1.0f : 0.0f;
+    this->wetMix = this->enable ? 1.0 : 0.0;
 }
 
 void ViPERDDC::SetEnable(bool en) {
     if (this->enable != en) {
         if (en) {
             Reset();
-            this->wetMix = 0.0f;
+            this->wetMix = 0.0;
         }
         this->enable = en;
     }

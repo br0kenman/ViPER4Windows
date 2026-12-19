@@ -1,10 +1,18 @@
 #include "WaveBuffer.h"
+#include "simd/SimdDouble.h"
 #include <cstring>
 
 WaveBuffer::WaveBuffer(uint32_t channels, uint32_t length) {
     this->channels = channels;
     this->index = 0;
-    this->buffer = std::vector<float>(length * channels);
+    this->buffer = std::vector<double>(static_cast<size_t>(length) * channels, 0.0);
+}
+
+void WaveBuffer::ReserveFrames(uint32_t maxFrames) {
+    const size_t required = static_cast<size_t>(maxFrames) * this->channels;
+    if (required > this->buffer.size()) {
+        this->buffer.resize(required, 0.0);
+    }
 }
 
 uint32_t WaveBuffer::GetBufferOffset() {
@@ -12,10 +20,10 @@ uint32_t WaveBuffer::GetBufferOffset() {
 }
 
 uint32_t WaveBuffer::GetBufferSize() {
-    return this->buffer.size() / this->channels;
+    return static_cast<uint32_t>(this->buffer.size() / this->channels);
 }
 
-float *WaveBuffer::GetBuffer() {
+double *WaveBuffer::GetBuffer() {
     return this->buffer.data();
 }
 
@@ -24,13 +32,16 @@ uint32_t WaveBuffer::PopSamples(uint32_t size, bool resetIndex) {
         return 0;
     }
 
-    if (this->channels * size <= this->index) {
-        this->index -= this->channels * size;
-        memmove(
-            this->buffer.data(),
-            this->buffer.data() + this->channels * size,
-            this->index * sizeof(float)
-        );
+    const uint32_t sampleCount = this->channels * size;
+    if (sampleCount <= this->index) {
+        this->index -= sampleCount;
+        if (this->index > 0u) {
+            memmove(
+                this->buffer.data(),
+                this->buffer.data() + sampleCount,
+                static_cast<size_t>(this->index) * sizeof(double)
+            );
+        }
         return size;
     }
 
@@ -43,25 +54,30 @@ uint32_t WaveBuffer::PopSamples(uint32_t size, bool resetIndex) {
     return 0;
 }
 
-uint32_t WaveBuffer::PopSamples(float *dest, uint32_t size, bool resetIndex) {
+uint32_t WaveBuffer::PopSamples(double *dest, uint32_t size, bool resetIndex) {
     if (this->buffer.empty() || dest == nullptr) {
         return 0;
     }
 
-    if (this->channels * size <= this->index) {
-        memcpy(dest, this->buffer.data(), this->channels * size * sizeof(float));
-        this->index -= this->channels * size;
-        memmove(
-            this->buffer.data(),
-            this->buffer.data() + this->channels * size,
-            this->index * sizeof(float)
-        );
+    const uint32_t sampleCount = this->channels * size;
+    if (sampleCount <= this->index) {
+        memcpy(dest, this->buffer.data(), static_cast<size_t>(sampleCount) * sizeof(double));
+        this->index -= sampleCount;
+        if (this->index > 0u) {
+            memmove(
+                this->buffer.data(),
+                this->buffer.data() + sampleCount,
+                static_cast<size_t>(this->index) * sizeof(double)
+            );
+        }
         return size;
     }
 
     if (resetIndex) {
         uint32_t ret = this->index / this->channels;
-        memcpy(dest, this->buffer.data(), this->index * sizeof(float));
+        if (this->index > 0u) {
+            memcpy(dest, this->buffer.data(), static_cast<size_t>(this->index) * sizeof(double));
+        }
         this->index = 0;
         return ret;
     }
@@ -69,16 +85,16 @@ uint32_t WaveBuffer::PopSamples(float *dest, uint32_t size, bool resetIndex) {
     return 0;
 }
 
-int WaveBuffer::PushSamples(float *source, uint32_t size) {
-    if (size > 0) {
-        uint32_t requiredSize = this->channels * size + this->index;
+int WaveBuffer::PushSamples(const double *source, uint32_t size) {
+    if (size > 0u) {
+        const size_t requiredSize = static_cast<size_t>(this->channels) * size + this->index;
         if (requiredSize > this->buffer.size()) {
             this->buffer.resize(requiredSize);
         }
         memcpy(
             this->buffer.data() + this->index,
             source,
-            this->channels * size * sizeof(float)
+            static_cast<size_t>(this->channels) * size * sizeof(double)
         );
         this->index += this->channels * size;
     }
@@ -87,13 +103,14 @@ int WaveBuffer::PushSamples(float *source, uint32_t size) {
 }
 
 int WaveBuffer::PushZeros(uint32_t size) {
-    if (size > 0) {
-        uint32_t requiredSize = this->channels * size + this->index;
+    if (size > 0u) {
+        const size_t requiredSize = static_cast<size_t>(this->channels) * size + this->index;
         if (requiredSize > this->buffer.size()) {
             this->buffer.resize(requiredSize);
         }
-        memset(
-            this->buffer.data() + this->index, 0, this->channels * size * sizeof(float)
+        SimdDouble::ZeroDouble(
+            this->buffer.data() + this->index,
+            static_cast<size_t>(this->channels) * size
         );
         this->index += this->channels * size;
     }
@@ -101,16 +118,17 @@ int WaveBuffer::PushZeros(uint32_t size) {
     return 1;
 }
 
-float *WaveBuffer::PushZerosGetBuffer(uint32_t size) {
-    uint32_t oldIndex = this->index;
+double *WaveBuffer::PushZerosGetBuffer(uint32_t size) {
+    const uint32_t oldIndex = this->index;
 
-    if (size > 0) {
-        uint32_t requiredSize = this->channels * size + this->index;
+    if (size > 0u) {
+        const size_t requiredSize = static_cast<size_t>(this->channels) * size + this->index;
         if (requiredSize > this->buffer.size()) {
             this->buffer.resize(requiredSize);
         }
-        memset(
-            this->buffer.data() + this->index, 0, this->channels * size * sizeof(float)
+        SimdDouble::ZeroDouble(
+            this->buffer.data() + this->index,
+            static_cast<size_t>(this->channels) * size
         );
         this->index += this->channels * size;
     }
@@ -120,12 +138,8 @@ float *WaveBuffer::PushZerosGetBuffer(uint32_t size) {
 
 void WaveBuffer::Reset() {
     this->index = 0;
-    std::fill(this->buffer.begin(), this->buffer.end(), 0.0f);
 }
 
 void WaveBuffer::SetBufferOffset(uint32_t offset) {
-    uint32_t maxOffset = this->buffer.size() / this->channels;
-    if (offset <= maxOffset) {
-        this->index = offset * this->channels;
-    }
+    this->index = offset * this->channels;
 }

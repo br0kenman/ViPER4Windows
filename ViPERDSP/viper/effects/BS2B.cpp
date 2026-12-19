@@ -25,7 +25,7 @@ BS2B::BS2B() {
     Reset();
 }
 
-void BS2B::Process(float *buffer, uint32_t frames) {
+void BS2B::Process(double *buffer, uint32_t frames) {
     if (!this->enabled) return;
 
     for (uint32_t i = 0; i < frames * 2; i += 2) {
@@ -52,8 +52,8 @@ void BS2B::Process(float *buffer, uint32_t frames) {
         sampleR = this->lfs.hi[1] + this->lfs.lo[0];
 
         /* Bass boost cause allpass attenuation */
-        buffer[i] = (float) (sampleL * this->gain);
-        buffer[i + 1] = (float) (sampleR * this->gain);
+        buffer[i] = sampleL * this->gain;
+        buffer[i + 1] = sampleR * this->gain;
     }
 }
 

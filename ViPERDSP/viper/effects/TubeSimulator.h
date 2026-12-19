@@ -17,7 +17,7 @@ public:
     void SetTubeType(int tubeType);
     void SetDrive(float drive);
     void SetMix(float mix);
-    void TubeProcess(float *buffer, uint32_t size);
+    void TubeProcess(double *buffer, uint32_t size);
 
 private:
     bool enable;

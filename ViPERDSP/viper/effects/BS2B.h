@@ -7,7 +7,7 @@ class BS2B {
 public:
     BS2B();
 
-    void Process(float *buffer, uint32_t frames);
+    void Process(double *buffer, uint32_t frames);
     void Reset();
     void SetEnable(bool enabled);
     void SetFcut(uint32_t fcutHz);

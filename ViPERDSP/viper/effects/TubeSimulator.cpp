@@ -98,7 +98,7 @@ void TubeSimulator::SetMix(float mix) {
     }
 }
 
-void TubeSimulator::TubeProcess(float *buffer, uint32_t size) {
+void TubeSimulator::TubeProcess(double *buffer, uint32_t size) {
     if (!this->enable) return;
 
     const double wetGain = this->mix;
@@ -112,7 +112,7 @@ void TubeSimulator::TubeProcess(float *buffer, uint32_t size) {
         double harmL = this->highPass[0].ProcessSample(inL);
         harmL = this->quadric[0].Process(harmL);
         harmL = this->lowPass[0].ProcessSample(harmL);
-        buffer[i * 2] = static_cast<float>(dryL * dryGain + harmL * wetGain);
+        buffer[i * 2] = dryL * dryGain + harmL * wetGain;
 
         const double inR = buffer[i * 2 + 1];
         const double dryR = this->dryAllPassLow[1].ProcessSample(
@@ -121,6 +121,6 @@ void TubeSimulator::TubeProcess(float *buffer, uint32_t size) {
         double harmR = this->highPass[1].ProcessSample(inR);
         harmR = this->quadric[1].Process(harmR);
         harmR = this->lowPass[1].ProcessSample(harmR);
-        buffer[i * 2 + 1] = static_cast<float>(dryR * dryGain + harmR * wetGain);
+        buffer[i * 2 + 1] = dryR * dryGain + harmR * wetGain;
     }
 }

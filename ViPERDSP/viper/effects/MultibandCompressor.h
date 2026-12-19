@@ -13,7 +13,8 @@ public:
 
     MultibandCompressor();
 
-    void Process(float *samples, uint32_t size);
+    void ReserveFrames(uint32_t maxFrames);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetEnable(bool enable);
     void SetSamplingRate(uint32_t samplingRate);
@@ -41,5 +42,5 @@ private:
 
     std::array<FETCompressor, MAX_BANDS> compressors;
 
-    std::array<std::vector<float>, MAX_BANDS> bandBuffers;
+    std::array<std::vector<double>, MAX_BANDS> bandBuffers;
 };

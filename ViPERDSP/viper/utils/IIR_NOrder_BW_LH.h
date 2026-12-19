@@ -15,14 +15,14 @@ public:
     uint32_t order;
 };
 
-inline float do_filter_lh(IIR_NOrder_BW_LH *filt, float sample) {
+inline double do_filter_lh(IIR_NOrder_BW_LH *filt, double sample) {
     for (uint32_t idx = 0; idx < filt->order; idx++) {
         sample = do_filter(&filt->filters[idx], sample);
     }
     return sample;
 }
 
-inline float do_filter_lh(IIR_NOrder_BW_LH &filt, float sample) {
+inline double do_filter_lh(IIR_NOrder_BW_LH &filt, double sample) {
     for (uint32_t idx = 0; idx < filt.order; idx++) {
         sample = do_filter(&filt.filters[idx], sample);
     }

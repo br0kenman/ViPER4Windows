@@ -1,7 +1,8 @@
 #pragma once
 
-#include "../utils/PConvSingle.h"
+#include "../utils/PConvDouble.h"
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -11,9 +12,17 @@ public:
     Convolver();
     ~Convolver();
 
-    // Direct single-shot lock-minimized kernel loader (BulkData v2).
-    // Builds PConvSingle FFT plans outside swapMutex and swaps atomically so
-    // the RT audio thread experiences zero glitches.
+    // Direct single-shot lock-minimized 64-bit double kernel loader.
+    // Builds PConvDouble FFT plans outside swapMutex and swaps with a click-free
+    // 10ms cosine crossfade (zero heap allocation/deallocation on RT thread).
+    bool LoadKernelDirectDouble(
+        const double *interleavedSamples,
+        uint32_t frameCount,
+        uint32_t channels,
+        uint32_t crc
+    );
+
+    // Float32 BulkData v2 loader (promotes cleanly to 64-bit double via SIMD).
     bool LoadKernelDirect(
         const float *interleavedSamples,
         uint32_t frameCount,
@@ -30,7 +39,7 @@ public:
     bool GetEnabled();
     bool HasUsableKernel();
     uint32_t GetKernelID();
-    uint32_t Process(float *source, float *dest, uint32_t frameSize);
+    uint32_t Process(double *source, double *dest, uint32_t frameSize);
     void Reset();
     void SetCrossChannel(float crossChannel);
     void SetGainDb(float gainDb);
@@ -41,20 +50,20 @@ public:
     void SetSamplingRate(uint32_t samplingRate);
 
 private:
-    static constexpr uint32_t kConvSegmentSize = 0x1000;
+    static constexpr uint32_t kConvChunkFrames = 4096u;
 
     struct KernelState {
-        PConvSingle ch1;
-        PConvSingle ch2;
-        PConvSingle ch3;
-        PConvSingle ch4;
+        PConvDouble ch1;
+        PConvDouble ch2;
+        PConvDouble ch3;
+        PConvDouble ch4;
         bool isQuad = false;
         bool usable = false;
         uint32_t crc = 0;
         uint32_t channels = 0;
         uint32_t frames = 0;
 
-        void ResetState() {
+        void ResetState() noexcept {
             ch1.Reset();
             ch2.Reset();
             ch3.Reset();
@@ -62,37 +71,55 @@ private:
         }
     };
 
-    std::unique_ptr<KernelState> BuildKernelState(
-        const float *interleavedSamples,
+    std::unique_ptr<KernelState> BuildKernelStateDouble(
+        const double *interleavedSamples,
         uint32_t frameCount,
         uint32_t channels,
         uint32_t crc
     );
+    void ProcessKernelChunk(
+        KernelState &state, const double *srcPtr, double *dstPtr, uint32_t n
+    ) noexcept;
+    void DrainRetiredOffRt() noexcept;
+    void RetireOnRt(std::unique_ptr<KernelState> &state) noexcept;
+    void ApplyPendingSwapOnRt() noexcept;
 
-    // Preallocated scratch buffers for 4-channel true-stereo convolution
-    // (LL, LR, RL, RR) so the real-time audio path never allocates on the heap.
-    std::array<float, kConvSegmentSize> quadBufL1;
-    std::array<float, kConvSegmentSize> quadBufL2;
-    std::array<float, kConvSegmentSize> quadBufR1;
-    std::array<float, kConvSegmentSize> quadBufR2;
+    // Preallocated scratch buffers (zero RT heap allocations)
+    std::array<double, kConvChunkFrames> quadBufL1;
+    std::array<double, kConvChunkFrames> quadBufL2;
+    std::array<double, kConvChunkFrames> quadBufR1;
+    std::array<double, kConvChunkFrames> quadBufR2;
+    std::array<double, kConvChunkFrames * 2u> fadeInputCopy;
+    std::array<double, kConvChunkFrames * 2u> fadeOldOut;
 
-    std::mutex swapMutex;
+    // Off-RT writer serialization only (RT Process() is 100% wait-free!)
+    std::mutex writerMutex;
+    std::atomic<KernelState *> pendingState{nullptr};
+    std::atomic<KernelState *> retiredSlots[2]{};
+    std::atomic<bool> hasUsableKernelFlag{false};
+    uint32_t lastPublishedCrc = 0;
+    uint32_t lastPublishedChannels = 0;
+    uint32_t lastPublishedFrames = 0;
+
+    // RT-owned playback state (accessed strictly on RT / mEngineLock thread)
     std::unique_ptr<KernelState> activeState;
-    std::unique_ptr<KernelState> retiredState; // Freed off RT path
+    std::unique_ptr<KernelState> fadingOutState;
+    uint32_t fadePos;
+    uint32_t fadeLen;
 
     char kernelFilePath[256];
-    uint32_t kernelId;
+    std::atomic<uint32_t> kernelId{0};
     float *kernelBuffer;
     uint32_t expectedSize;
     uint32_t currentSize;
     uint32_t channelCount;
     uint32_t currentKernelBufferCrc;
-    float crossChannel;
-    bool isValidCrossChannel;
-    float outputGain;
-    float smoothedGain;
-    uint32_t samplingRate;
-    bool enable;
+    std::atomic<double> crossChannel{0.0};
+    std::atomic<bool> isValidCrossChannel{false};
+    std::atomic<double> outputGain{1.0};
+    double smoothedGain;
+    std::atomic<uint32_t> samplingRate{44100};
+    std::atomic<bool> enable{false};
 
     void ClearKernelBuffer();
 };

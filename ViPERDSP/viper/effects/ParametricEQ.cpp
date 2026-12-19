@@ -1,12 +1,13 @@
 #include "ParametricEQ.h"
 #include "../constants.h"
+#include "../utils/simd/SimdDouble.h"
 #include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstring>
 
 namespace {
-constexpr double kPi = 3.14159265358979323846;
+constexpr double kPi = 3.1415926535897932384626433832795;
 
 // 15-tap linear-phase half-band FIR (Blackman-windowed sinc) for clean 2x Natural-Phase OS.
 // Sum of even taps = 0.5 (center), sum of odd taps = 0.5 -> unity DC gain, >70 dB image rejection.
@@ -29,8 +30,6 @@ inline double RunHalfBand15(double x, std::array<double, 15> &h) {
 
 // Butterworth cascaded Q tables for 24 / 36 / 48 dB/oct LP/HP slopes
 inline float ButterworthStageQ(uint8_t slope, uint32_t stageIdx, float userQ) {
-    // Stage 0 keeps user Q so resonance/Q control remains interactive,
-    // higher stages use maximally-flat Butterworth pole Qs.
     if (stageIdx == 0) return std::clamp(userQ, 0.1f, 12.0f);
     switch (slope) {
         case ParametricEQ::SLOPE_24DB: return 0.70710678f;
@@ -65,9 +64,9 @@ double EvalSingleStageMag(
     double fs
 ) {
     if (type == MultiBiquad::ALL_PASS) return 1.0;
-    const double safeFc = std::clamp(fc, 10.0, fs * 0.495);
-    const double safeQ = std::clamp(q, 0.05, 40.0);
-    const double safeG = std::clamp(gDb, -36.0, 36.0);
+    const double safeFc = std::clamp(std::isfinite(fc) ? fc : 1000.0, 10.0, fs * 0.495);
+    const double safeQ = std::clamp(std::isfinite(q) ? q : 0.7071067811865476, 0.05, 40.0);
+    const double safeG = std::clamp(std::isfinite(gDb) ? gDb : 0.0, -36.0, 36.0);
     const double w0 = 2.0 * kPi * safeFc / fs;
     const double cs = std::cos(w0);
     const double sn = std::sin(w0);
@@ -142,8 +141,9 @@ double EvalSingleStageMag(
 }
 
 inline double EffectiveGainDb(const ParametricEQ::BandConfig &cfg, int32_t scalePct, bool invert) {
+    const double rawGain = std::isfinite(cfg.gain) ? static_cast<double>(cfg.gain) : 0.0;
     const double mult = (static_cast<double>(scalePct) / 100.0) * (invert ? -1.0 : 1.0);
-    return std::clamp(static_cast<double>(cfg.gain) * mult, -36.0, 36.0);
+    return std::clamp(rawGain * mult, -36.0, 36.0);
 }
 
 inline bool IsBandActive(const ParametricEQ::BandConfig &c, int32_t scalePct, bool invert) {
@@ -215,15 +215,11 @@ ParametricEQ::ParametricEQ() :
     gainScalePct(100),
     autoGainEnabled(false),
     invertCurve(false),
-    autoGainDb(0.0f),
-    autoGainTargetLinear(1.0f),
-    autoGainCurrentLinear(1.0f),
+    autoGainDb(0.0),
+    autoGainTargetLinear(1.0),
+    autoGainCurrentLinear(1.0),
     firDirty(true),
-    firFftSetup(nullptr),
-    firBufA(nullptr),
-    firBufB(nullptr),
-    firWork(nullptr),
-    firHasMidSide(false),
+    firHasCrossTerms(false),
     firInPos(0),
     firOutReadPos(0),
     firOutCount(0) {
@@ -239,40 +235,19 @@ ParametricEQ::ParametricEQ() :
         this->configs[i].stageCount = 1;
     }
 
-    this->firFftSetup = pffft_new_setup(kFftSize, PFFFT_REAL);
-    this->firBufA = static_cast<float *>(pffft_aligned_malloc(kFftSize * sizeof(float)));
-    this->firBufB = static_cast<float *>(pffft_aligned_malloc(kFftSize * sizeof(float)));
-    this->firWork = static_cast<float *>(pffft_aligned_malloc(kFftSize * sizeof(float)));
-
-    this->firKernelSpecL.resize(kFftSize, 0.0f);
-    this->firKernelSpecR.resize(kFftSize, 0.0f);
-    this->firKernelSpecMid.resize(kFftSize, 0.0f);
-    this->firKernelSpecSide.resize(kFftSize, 0.0f);
-    this->firInRingL.resize(kFirTaps, 0.0f);
-    this->firInRingR.resize(kFirTaps, 0.0f);
-    this->firOverlapL.resize(kFirTaps, 0.0f);
-    this->firOverlapR.resize(kFirTaps, 0.0f);
-    this->firOutQueueL.resize(kFftSize * 4, 0.0f);
-    this->firOutQueueR.resize(kFftSize * 4, 0.0f);
-
+    this->firFft.Init(kFftSize);
     Reset();
 }
 
-ParametricEQ::~ParametricEQ() {
-    if (this->firFftSetup) pffft_destroy_setup(this->firFftSetup);
-    if (this->firBufA) pffft_aligned_free(this->firBufA);
-    if (this->firBufB) pffft_aligned_free(this->firBufB);
-    if (this->firWork) pffft_aligned_free(this->firWork);
-}
+ParametricEQ::~ParametricEQ() = default;
 
 void ParametricEQ::RecomputeAutoGain() {
     if (!this->autoGainEnabled) {
-        this->autoGainDb = 0.0f;
-        this->autoGainTargetLinear = 1.0f;
+        this->autoGainDb = 0.0;
+        this->autoGainTargetLinear = 1.0;
         return;
     }
     const double fs = (this->samplingRate >= 8000u) ? static_cast<double>(this->samplingRate) : 48000.0;
-    // Perceptual music-weighted RMS power integral across 32 log-spaced bands (80 Hz .. 8 kHz)
     constexpr int kPts = 32;
     const double logLo = std::log(80.0);
     const double logHi = std::log(std::min(8000.0, fs * 0.45));
@@ -281,7 +256,6 @@ void ParametricEQ::RecomputeAutoGain() {
     for (int i = 0; i < kPts; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(kPts - 1);
         const double f = std::exp(logLo + t * (logHi - logLo));
-        // Gentle mid-presence perceptual weight (peaks around 1 kHz)
         const double w = 1.0 + 0.5 * std::exp(-0.5 * std::pow((std::log10(f) - 3.0) / 0.55, 2.0));
         double magL = 1.0;
         double magR = 1.0;
@@ -305,12 +279,12 @@ void ParametricEQ::RecomputeAutoGain() {
     const double avgPwr = (weightSum > 0.0) ? (weightedPower / weightSum) : 1.0;
     const double gainDb = (avgPwr > 1e-6) ? (-10.0 * std::log10(avgPwr)) : 0.0;
     const double clampedDb = std::clamp(gainDb, -18.0, 18.0);
-    this->autoGainDb = static_cast<float>(clampedDb);
-    this->autoGainTargetLinear = static_cast<float>(std::pow(10.0, clampedDb / 20.0));
+    this->autoGainDb = clampedDb;
+    this->autoGainTargetLinear = std::pow(10.0, clampedDb / 20.0);
 }
 
-void ParametricEQ::Process(float *samples, uint32_t size) {
-    if (!this->enable || size == 0) return;
+void ParametricEQ::Process(double *samples, uint32_t size) {
+    if (!this->enable || size == 0u) return;
 
     switch (this->phaseMode) {
         case PHASE_NATURAL_2X:
@@ -326,23 +300,23 @@ void ParametricEQ::Process(float *samples, uint32_t size) {
     }
 
     // Smooth click-free perceptual Auto-Gain trim (tau ~ 15 ms)
-    const float target = this->autoGainEnabled ? this->autoGainTargetLinear : 1.0f;
-    if (std::abs(this->autoGainCurrentLinear - target) > 1e-5f || std::abs(target - 1.0f) > 1e-5f) {
-        const float alpha = 1.0f - std::exp(-1.0f / (0.015f * static_cast<float>(std::max(8000u, this->samplingRate))));
-        float g = this->autoGainCurrentLinear;
-        for (uint32_t i = 0; i < size * 2; i += 2) {
+    const double target = this->autoGainEnabled ? this->autoGainTargetLinear : 1.0;
+    if (std::abs(this->autoGainCurrentLinear - target) > 1e-7 || std::abs(target - 1.0) > 1e-7) {
+        const double alpha = 1.0 - std::exp(-1.0 / (0.015 * static_cast<double>(std::max(8000u, this->samplingRate))));
+        double g = this->autoGainCurrentLinear;
+        for (uint32_t i = 0; i < size * 2u; i += 2u) {
             g += (target - g) * alpha;
             samples[i] *= g;
-            samples[i + 1] *= g;
+            samples[i + 1u] *= g;
         }
         this->autoGainCurrentLinear = g;
     }
 }
 
-void ParametricEQ::ProcessMinimumPhase(float *samples, uint32_t size) {
-    for (uint32_t i = 0; i < size * 2; i += 2) {
-        double sL = static_cast<double>(samples[i]);
-        double sR = static_cast<double>(samples[i + 1]);
+void ParametricEQ::ProcessMinimumPhase(double *samples, uint32_t size) {
+    for (uint32_t i = 0; i < size * 2u; i += 2u) {
+        double sL = samples[i];
+        double sR = samples[i + 1u];
 
         for (uint32_t b = 0; b < this->bandCount; b++) {
             const auto &cfg = this->configs[b];
@@ -383,26 +357,27 @@ void ParametricEQ::ProcessMinimumPhase(float *samples, uint32_t size) {
                 case CH_STEREO:
                 default:
                     for (uint32_t st = 0; st < stages; ++st) {
-                        sL = this->biquadsL[b][st].ProcessSample(sL);
-                        sR = this->biquadsR[b][st].ProcessSample(sR);
+                        MultiBiquad::ProcessStereoPair(
+                            this->biquadsL[b][st], this->biquadsR[b][st], sL, sR
+                        );
                     }
                     break;
             }
         }
 
-        samples[i] = static_cast<float>(sL);
-        samples[i + 1] = static_cast<float>(sR);
+        samples[i] = sL;
+        samples[i + 1u] = sR;
     }
 }
 
-void ParametricEQ::ProcessNaturalPhase2x(float *samples, uint32_t size) {
-    for (uint32_t i = 0; i < size * 2; i += 2) {
+void ParametricEQ::ProcessNaturalPhase2x(double *samples, uint32_t size) {
+    for (uint32_t i = 0; i < size * 2u; i += 2u) {
         double subL[2] = {
-            2.0 * RunHalfBand15(static_cast<double>(samples[i]), this->upHistL),
+            2.0 * RunHalfBand15(samples[i], this->upHistL),
             2.0 * RunHalfBand15(0.0, this->upHistL)
         };
         double subR[2] = {
-            2.0 * RunHalfBand15(static_cast<double>(samples[i + 1]), this->upHistR),
+            2.0 * RunHalfBand15(samples[i + 1u], this->upHistR),
             2.0 * RunHalfBand15(0.0, this->upHistR)
         };
 
@@ -448,8 +423,9 @@ void ParametricEQ::ProcessNaturalPhase2x(float *samples, uint32_t size) {
                     case CH_STEREO:
                     default:
                         for (uint32_t st = 0; st < stages; ++st) {
-                            sL = this->biquads2xL[b][st].ProcessSample(sL);
-                            sR = this->biquads2xR[b][st].ProcessSample(sR);
+                            MultiBiquad::ProcessStereoPair(
+                                this->biquads2xL[b][st], this->biquads2xR[b][st], sL, sR
+                            );
                         }
                         break;
                 }
@@ -458,100 +434,142 @@ void ParametricEQ::ProcessNaturalPhase2x(float *samples, uint32_t size) {
             subR[k] = RunHalfBand15(sR, this->dnHistR);
         }
 
-        samples[i] = static_cast<float>(subL[0]);
-        samples[i + 1] = static_cast<float>(subR[0]);
+        samples[i] = subL[0];
+        samples[i + 1u] = subR[0];
+    }
+}
+
+void ParametricEQ::BeginBatchUpdate() {
+    this->batchUpdating = true;
+}
+
+void ParametricEQ::EndBatchUpdate() {
+    if (!this->batchUpdating) return;
+    this->batchUpdating = false;
+    RecomputeAutoGain();
+    if (this->firDirty && this->phaseMode == PHASE_LINEAR_FIR) {
+        RebuildLinearPhaseKernels();
+    }
+}
+
+void ParametricEQ::MarkFirDirtyAndRebuildIfActive() {
+    this->firDirty = true;
+    if (this->batchUpdating) return;
+    // Rebuild immediately off-RT (called under mEngineLock from ParamWatchThread)
+    // so the RT audio callback never stalls synthesizing FFT kernels.
+    if (this->phaseMode == PHASE_LINEAR_FIR) {
+        RebuildLinearPhaseKernels();
     }
 }
 
 void ParametricEQ::RebuildLinearPhaseKernels() {
-    if (!this->firFftSetup || !this->firBufA || !this->firBufB || !this->firWork) return;
+    if (!this->firFft.IsReady()) return;
     const double fs = (this->samplingRate >= 8000u) ? static_cast<double>(this->samplingRate) : 48000.0;
 
-    bool hasMs = false;
+    bool hasCross = false;
     for (uint32_t b = 0; b < this->bandCount; ++b) {
-        if (IsBandActive(this->configs[b], this->gainScalePct, this->invertCurve) &&
-            (this->configs[b].channelMode == CH_MID || this->configs[b].channelMode == CH_SIDE)) {
-            hasMs = true;
+        if (IsBandActive(this->configs[b], this->gainScalePct, this->invertCurve)
+            && (this->configs[b].channelMode == CH_MID || this->configs[b].channelMode == CH_SIDE)) {
+            hasCross = true;
             break;
         }
     }
-    this->firHasMidSide = hasMs;
+    this->firHasCrossTerms = hasCross;
 
-    auto synthesizeKernelSpec = [&](auto evalMagFn, std::vector<float> &outSpec) {
-        memset(this->firBufA, 0, kFftSize * sizeof(float));
-        this->firBufA[0] = static_cast<float>(evalMagFn(0.0));
-        this->firBufA[1] = static_cast<float>(evalMagFn(fs * 0.5));
-        for (uint32_t k = 1; k < kFftSize / 2; ++k) {
-            const double f = static_cast<double>(k) * fs / static_cast<double>(kFftSize);
-            this->firBufA[k * 2] = static_cast<float>(evalMagFn(f));
-            this->firBufA[k * 2 + 1] = 0.0f;
+    // Evaluate EXACT ordered 2x2 zero-phase frequency-response matrix [mLL, mLR; mRL, mRR]
+    // by left-multiplying each band 0..bandCount-1 in exact index order (matches
+    // Minimum-Phase & Natural-Phase 2x even when asymmetric L/R and M/S bands mix!).
+    std::array<double, kFreqBins> magLL{}, magLR{}, magRL{}, magRR{};
+    for (uint32_t k = 0; k < kFreqBins; ++k) {
+        const double f = static_cast<double>(k) * fs / static_cast<double>(kFftSize);
+        double mLL = 1.0, mLR = 0.0;
+        double mRL = 0.0, mRR = 1.0;
+        for (uint32_t b = 0; b < this->bandCount; ++b) {
+            const auto &c = this->configs[b];
+            if (!IsBandActive(c, this->gainScalePct, this->invertCurve)) continue;
+            const double m = ComputeBandMagnitudeAt(c, this->gainScalePct, this->invertCurve, f, fs);
+            switch (c.channelMode) {
+                case CH_LEFT:
+                    mLL *= m;
+                    mLR *= m;
+                    break;
+                case CH_RIGHT:
+                    mRL *= m;
+                    mRR *= m;
+                    break;
+                case CH_MID: {
+                    const double a = 0.5 * (m + 1.0);
+                    const double d = 0.5 * (m - 1.0);
+                    const double nLL = a * mLL + d * mRL;
+                    const double nLR = a * mLR + d * mRR;
+                    const double nRL = d * mLL + a * mRL;
+                    const double nRR = d * mLR + a * mRR;
+                    mLL = nLL; mLR = nLR; mRL = nRL; mRR = nRR;
+                    break;
+                }
+                case CH_SIDE: {
+                    const double a = 0.5 * (1.0 + m);
+                    const double d = 0.5 * (1.0 - m);
+                    const double nLL = a * mLL + d * mRL;
+                    const double nLR = a * mLR + d * mRR;
+                    const double nRL = d * mLL + a * mRL;
+                    const double nRR = d * mLR + a * mRR;
+                    mLL = nLL; mLR = nLR; mRL = nRL; mRR = nRR;
+                    break;
+                }
+                case CH_STEREO:
+                default:
+                    mLL *= m;
+                    mLR *= m;
+                    mRL *= m;
+                    mRR *= m;
+                    break;
+            }
         }
+        magLL[k] = mLL;
+        magRR[k] = mRR;
+        if (hasCross) {
+            magLR[k] = mLR;
+            magRL[k] = mRL;
+        }
+    }
 
-        pffft_transform_ordered(this->firFftSetup, this->firBufA, this->firBufB, this->firWork, PFFFT_BACKWARD);
+    auto synthesizeWindowedSpec = [&](
+        const std::array<double, kFreqBins> &magRe,
+        std::array<double, kFreqBins> &outSpecRe,
+        std::array<double, kFreqBins> &outSpecIm
+    ) {
+        std::array<double, kFreqBins> zeroIm{};
+        this->firFft.InverseReal(magRe.data(), zeroIm.data(), this->firOutLScratch.data());
 
-        const float invN = 1.0f / static_cast<float>(kFftSize);
-        memset(this->firBufA, 0, kFftSize * sizeof(float));
-        const int half = static_cast<int>(kFirTaps / 2);
+        SimdDouble::ZeroDouble(this->firTimeScratch.data(), kFftSize);
+        const int half = static_cast<int>(kFirTaps >> 1);
         for (uint32_t n = 0; n < kFirTaps; ++n) {
-            const int srcIdx = (static_cast<int>(n) - half) & (static_cast<int>(kFftSize) - 1);
-            const float win = 0.5f * (1.0f - std::cos(2.0f * static_cast<float>(kPi) * n / (kFirTaps - 1)));
-            this->firBufA[n] = this->firBufB[srcIdx] * invN * win;
+            const int srcIdx = (static_cast<int>(n) - half) & static_cast<int>(kFftSize - 1u);
+            // Periodic Hann window ensures win[kFirTaps / 2] == 1.0 exact unity at center tap
+            const double win = 0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(n) / static_cast<double>(kFirTaps)));
+            this->firTimeScratch[n] = this->firOutLScratch[srcIdx] * win;
         }
-
-        pffft_transform(this->firFftSetup, this->firBufA, outSpec.data(), this->firWork, PFFFT_FORWARD);
+        this->firFft.ForwardReal(this->firTimeScratch.data(), outSpecRe.data(), outSpecIm.data());
     };
 
-    synthesizeKernelSpec([&](double f) {
-        double m = 1.0;
-        for (uint32_t b = 0; b < this->bandCount; ++b) {
-            const auto &c = this->configs[b];
-            if (c.channelMode == CH_STEREO || c.channelMode == CH_LEFT) {
-                m *= ComputeBandMagnitudeAt(c, this->gainScalePct, this->invertCurve, f, fs);
-            }
-        }
-        return m;
-    }, this->firKernelSpecL);
-
-    synthesizeKernelSpec([&](double f) {
-        double m = 1.0;
-        for (uint32_t b = 0; b < this->bandCount; ++b) {
-            const auto &c = this->configs[b];
-            if (c.channelMode == CH_STEREO || c.channelMode == CH_RIGHT) {
-                m *= ComputeBandMagnitudeAt(c, this->gainScalePct, this->invertCurve, f, fs);
-            }
-        }
-        return m;
-    }, this->firKernelSpecR);
-
-    if (hasMs) {
-        synthesizeKernelSpec([&](double f) {
-            double m = 1.0;
-            for (uint32_t b = 0; b < this->bandCount; ++b) {
-                const auto &c = this->configs[b];
-                if (c.channelMode == CH_MID) {
-                    m *= ComputeBandMagnitudeAt(c, this->gainScalePct, this->invertCurve, f, fs);
-                }
-            }
-            return m;
-        }, this->firKernelSpecMid);
-
-        synthesizeKernelSpec([&](double f) {
-            double m = 1.0;
-            for (uint32_t b = 0; b < this->bandCount; ++b) {
-                const auto &c = this->configs[b];
-                if (c.channelMode == CH_SIDE) {
-                    m *= ComputeBandMagnitudeAt(c, this->gainScalePct, this->invertCurve, f, fs);
-                }
-            }
-            return m;
-        }, this->firKernelSpecSide);
+    synthesizeWindowedSpec(magLL, this->firSpecLLRe, this->firSpecLLIm);
+    synthesizeWindowedSpec(magRR, this->firSpecRRRe, this->firSpecRRIm);
+    if (hasCross) {
+        synthesizeWindowedSpec(magLR, this->firSpecLRRe, this->firSpecLRIm);
+        synthesizeWindowedSpec(magRL, this->firSpecRLRe, this->firSpecRLIm);
+    } else {
+        SimdDouble::ZeroDouble(this->firSpecLRRe.data(), kFreqBins);
+        SimdDouble::ZeroDouble(this->firSpecLRIm.data(), kFreqBins);
+        SimdDouble::ZeroDouble(this->firSpecRLRe.data(), kFreqBins);
+        SimdDouble::ZeroDouble(this->firSpecRLIm.data(), kFreqBins);
     }
 
     this->firDirty = false;
 }
 
-void ParametricEQ::ProcessLinearPhaseFir(float *samples, uint32_t size) {
-    if (!this->firFftSetup || !this->firBufA || !this->firBufB || !this->firWork) {
+void ParametricEQ::ProcessLinearPhaseFir(double *samples, uint32_t size) {
+    if (!this->firFft.IsReady()) {
         ProcessMinimumPhase(samples, size);
         return;
     }
@@ -559,71 +577,91 @@ void ParametricEQ::ProcessLinearPhaseFir(float *samples, uint32_t size) {
         RebuildLinearPhaseKernels();
     }
 
-    const uint32_t qMask = static_cast<uint32_t>(this->firOutQueueL.size()) - 1u;
-    const float fftScale = 1.0f / static_cast<float>(kFftSize);
-
-    auto convolveBlock = [&](const float *inBlock, const std::vector<float> &spec, float *outFull) {
-        memset(this->firBufA, 0, kFftSize * sizeof(float));
-        memcpy(this->firBufA, inBlock, kFirTaps * sizeof(float));
-        pffft_transform(this->firFftSetup, this->firBufA, this->firBufB, this->firWork, PFFFT_FORWARD);
-        memset(this->firBufA, 0, kFftSize * sizeof(float));
-        pffft_zconvolve_accumulate(this->firFftSetup, this->firBufB, spec.data(), this->firBufA, fftScale);
-        pffft_transform(this->firFftSetup, this->firBufA, outFull, this->firWork, PFFFT_BACKWARD);
-    };
-
-    std::vector<float> tmpL(kFftSize), tmpR(kFftSize);
+    constexpr uint32_t qMask = kOutQueueSize - 1u;
 
     for (uint32_t i = 0; i < size; ++i) {
-        this->firInRingL[this->firInPos] = samples[i * 2];
-        this->firInRingR[this->firInPos] = samples[i * 2 + 1];
+        this->firInRingL[this->firInPos] = samples[i * 2u];
+        this->firInRingR[this->firInPos] = samples[i * 2u + 1u];
         this->firInPos++;
 
         if (this->firInPos >= kFirTaps) {
-            this->firInPos = 0;
-            convolveBlock(this->firInRingL.data(), this->firKernelSpecL, tmpL.data());
-            convolveBlock(this->firInRingR.data(), this->firKernelSpecR, tmpR.data());
+            this->firInPos = 0u;
 
-            if (this->firHasMidSide) {
-                std::vector<float> midIn(kFirTaps), sideIn(kFirTaps);
-                std::vector<float> midOut(kFftSize), sideOut(kFftSize);
-                for (uint32_t k = 0; k < kFirTaps; ++k) {
-                    const float l = tmpL[k] + this->firOverlapL[k];
-                    const float r = tmpR[k] + this->firOverlapR[k];
-                    midIn[k] = 0.5f * (l + r);
-                    sideIn[k] = 0.5f * (l - r);
-                }
-                for (uint32_t k = 0; k < kFirTaps; ++k) {
-                    this->firOverlapL[k] = tmpL[k + kFirTaps];
-                    this->firOverlapR[k] = tmpR[k + kFirTaps];
-                }
-                convolveBlock(midIn.data(), this->firKernelSpecMid, midOut.data());
-                convolveBlock(sideIn.data(), this->firKernelSpecSide, sideOut.data());
-                for (uint32_t k = 0; k < kFirTaps; ++k) {
-                    const uint32_t wIdx = (this->firOutReadPos + this->firOutCount) & qMask;
-                    this->firOutQueueL[wIdx] = midOut[k] + sideOut[k];
-                    this->firOutQueueR[wIdx] = midOut[k] - sideOut[k];
-                    this->firOutCount++;
-                }
-            } else {
-                for (uint32_t k = 0; k < kFirTaps; ++k) {
-                    const uint32_t wIdx = (this->firOutReadPos + this->firOutCount) & qMask;
-                    this->firOutQueueL[wIdx] = tmpL[k] + this->firOverlapL[k];
-                    this->firOutQueueR[wIdx] = tmpR[k] + this->firOverlapR[k];
-                    this->firOverlapL[k] = tmpL[k + kFirTaps];
-                    this->firOverlapR[k] = tmpR[k + kFirTaps];
+            // Forward FFT L block
+            memcpy(this->firTimeScratch.data(), this->firInRingL.data(), kFirTaps * sizeof(double));
+            SimdDouble::ZeroDouble(this->firTimeScratch.data() + kFirTaps, kFirTaps);
+            this->firFft.ForwardReal(
+                this->firTimeScratch.data(), this->firInSpecLRe.data(), this->firInSpecLIm.data()
+            );
+
+            // Forward FFT R block
+            memcpy(this->firTimeScratch.data(), this->firInRingR.data(), kFirTaps * sizeof(double));
+            SimdDouble::ZeroDouble(this->firTimeScratch.data() + kFirTaps, kFirTaps);
+            this->firFft.ForwardReal(
+                this->firTimeScratch.data(), this->firInSpecRRe.data(), this->firInSpecRIm.data()
+            );
+
+            // Fused 2x2 frequency-domain multiply-accumulate (handles L/R + M/S in 1 OLA pass!)
+            SimdDouble::ZeroDouble(this->firAccLRe.data(), kFreqBins);
+            SimdDouble::ZeroDouble(this->firAccLIm.data(), kFreqBins);
+            SimdDouble::ZeroDouble(this->firAccRRe.data(), kFreqBins);
+            SimdDouble::ZeroDouble(this->firAccRIm.data(), kFreqBins);
+
+            SimdDouble::ComplexMacPlanarDouble(
+                this->firAccLRe.data(), this->firAccLIm.data(),
+                this->firInSpecLRe.data(), this->firInSpecLIm.data(),
+                this->firSpecLLRe.data(), this->firSpecLLIm.data(),
+                kFreqBins
+            );
+            SimdDouble::ComplexMacPlanarDouble(
+                this->firAccRRe.data(), this->firAccRIm.data(),
+                this->firInSpecRRe.data(), this->firInSpecRIm.data(),
+                this->firSpecRRRe.data(), this->firSpecRRIm.data(),
+                kFreqBins
+            );
+            if (this->firHasCrossTerms) {
+                SimdDouble::ComplexMacPlanarDouble(
+                    this->firAccLRe.data(), this->firAccLIm.data(),
+                    this->firInSpecRRe.data(), this->firInSpecRIm.data(),
+                    this->firSpecLRRe.data(), this->firSpecLRIm.data(),
+                    kFreqBins
+                );
+                SimdDouble::ComplexMacPlanarDouble(
+                    this->firAccRRe.data(), this->firAccRIm.data(),
+                    this->firInSpecLRe.data(), this->firInSpecLIm.data(),
+                    this->firSpecRLRe.data(), this->firSpecRLIm.data(),
+                    kFreqBins
+                );
+            }
+
+            // Inverse FFT L & R + exact overlap-add into circular output queue
+            this->firFft.InverseReal(
+                this->firAccLRe.data(), this->firAccLIm.data(), this->firOutLScratch.data()
+            );
+            this->firFft.InverseReal(
+                this->firAccRRe.data(), this->firAccRIm.data(), this->firOutRScratch.data()
+            );
+
+            for (uint32_t k = 0; k < kFirTaps; ++k) {
+                const uint32_t wIdx = (this->firOutReadPos + this->firOutCount) & qMask;
+                this->firOutQueueL[wIdx] = this->firOutLScratch[k] + this->firOverlapL[k];
+                this->firOutQueueR[wIdx] = this->firOutRScratch[k] + this->firOverlapR[k];
+                this->firOverlapL[k] = this->firOutLScratch[k + kFirTaps];
+                this->firOverlapR[k] = this->firOutRScratch[k + kFirTaps];
+                if (this->firOutCount < kOutQueueSize) {
                     this->firOutCount++;
                 }
             }
         }
 
-        if (this->firOutCount > 0) {
-            samples[i * 2] = this->firOutQueueL[this->firOutReadPos];
-            samples[i * 2 + 1] = this->firOutQueueR[this->firOutReadPos];
+        if (this->firOutCount > 0u) {
+            samples[i * 2u] = this->firOutQueueL[this->firOutReadPos];
+            samples[i * 2u + 1u] = this->firOutQueueR[this->firOutReadPos];
             this->firOutReadPos = (this->firOutReadPos + 1u) & qMask;
             this->firOutCount--;
         } else {
-            samples[i * 2] = 0.0f;
-            samples[i * 2 + 1] = 0.0f;
+            samples[i * 2u] = 0.0;
+            samples[i * 2u + 1u] = 0.0;
         }
     }
 }
@@ -642,18 +680,18 @@ void ParametricEQ::Reset() {
     this->upHistR.fill(0.0);
     this->dnHistL.fill(0.0);
     this->dnHistR.fill(0.0);
-    std::fill(this->firInRingL.begin(), this->firInRingL.end(), 0.0f);
-    std::fill(this->firInRingR.begin(), this->firInRingR.end(), 0.0f);
-    std::fill(this->firOverlapL.begin(), this->firOverlapL.end(), 0.0f);
-    std::fill(this->firOverlapR.begin(), this->firOverlapR.end(), 0.0f);
-    std::fill(this->firOutQueueL.begin(), this->firOutQueueL.end(), 0.0f);
-    std::fill(this->firOutQueueR.begin(), this->firOutQueueR.end(), 0.0f);
+    this->firInRingL.fill(0.0);
+    this->firInRingR.fill(0.0);
+    this->firOverlapL.fill(0.0);
+    this->firOverlapR.fill(0.0);
+    this->firOutQueueL.fill(0.0);
+    this->firOutQueueR.fill(0.0);
     this->firInPos = 0;
     this->firOutReadPos = 0;
     this->firOutCount = 0;
-    this->firDirty = true;
     RecomputeAutoGain();
-    this->autoGainCurrentLinear = this->autoGainEnabled ? this->autoGainTargetLinear : 1.0f;
+    this->autoGainCurrentLinear = this->autoGainEnabled ? this->autoGainTargetLinear : 1.0;
+    MarkFirDirtyAndRebuildIfActive();
 }
 
 void ParametricEQ::SetEnable(bool enable) {
@@ -675,7 +713,7 @@ void ParametricEQ::SetBandCount(uint32_t count) {
     if (this->bandCount != count) {
         this->bandCount = count;
         RecomputeAutoGain();
-        this->firDirty = true;
+        MarkFirDirtyAndRebuildIfActive();
     }
 }
 
@@ -690,22 +728,28 @@ void ParametricEQ::SetBandTypeCode(uint32_t band, uint32_t typeCode, float frequ
         ? static_cast<MultiBiquad::FilterType>(safeCode)
         : MultiBiquad::HIGH_SHELF;
 
+    const float safeFreq = std::clamp(std::isfinite(frequency) ? frequency : 1000.0f, 1.0f, 384000.0f);
+    const float safeQ = std::clamp(std::isfinite(q) ? q : 0.70710678f, 0.05f, 40.0f);
+    const float safeGain = std::clamp(std::isfinite(gain) ? gain : 0.0f, -60.0f, 60.0f);
+
     if (this->configs[band].typeCode == safeCode &&
-        this->configs[band].frequency == frequency &&
-        this->configs[band].q == q &&
-        this->configs[band].gain == gain) {
+        this->configs[band].frequency == safeFreq &&
+        this->configs[band].q == safeQ &&
+        this->configs[band].gain == safeGain) {
         return;
     }
 
     this->configs[band].type = mappedType;
     this->configs[band].typeCode = safeCode;
-    this->configs[band].frequency = frequency;
-    this->configs[band].q = q;
-    this->configs[band].gain = gain;
+    this->configs[band].frequency = safeFreq;
+    this->configs[band].q = safeQ;
+    this->configs[band].gain = safeGain;
 
     RefreshBand(band);
-    RecomputeAutoGain();
-    this->firDirty = true;
+    if (!this->batchUpdating) {
+        RecomputeAutoGain();
+    }
+    MarkFirDirtyAndRebuildIfActive();
 }
 
 void ParametricEQ::SetBandChannelMode(uint32_t band, uint32_t mode) {
@@ -720,7 +764,7 @@ void ParametricEQ::SetBandChannelMode(uint32_t band, uint32_t mode) {
         this->biquads2xR[band][s].ClearState();
     }
     RecomputeAutoGain();
-    this->firDirty = true;
+    MarkFirDirtyAndRebuildIfActive();
 }
 
 void ParametricEQ::SetBandEnabled(uint32_t band, bool enabled) {
@@ -736,7 +780,7 @@ void ParametricEQ::SetBandEnabled(uint32_t band, bool enabled) {
         }
     }
     RecomputeAutoGain();
-    this->firDirty = true;
+    MarkFirDirtyAndRebuildIfActive();
 }
 
 void ParametricEQ::SetBandSlope(uint32_t band, uint8_t slope) {
@@ -746,7 +790,7 @@ void ParametricEQ::SetBandSlope(uint32_t band, uint8_t slope) {
     this->configs[band].slope = safeSlope;
     RefreshBand(band);
     RecomputeAutoGain();
-    this->firDirty = true;
+    MarkFirDirtyAndRebuildIfActive();
 }
 
 void ParametricEQ::SetPhaseMode(uint32_t mode) {
@@ -785,7 +829,7 @@ void ParametricEQ::RefreshAllBands() {
         RefreshBand(i);
     }
     RecomputeAutoGain();
-    this->firDirty = true;
+    MarkFirDirtyAndRebuildIfActive();
 }
 
 void ParametricEQ::RefreshBand(uint32_t band) {

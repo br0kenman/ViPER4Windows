@@ -3,6 +3,11 @@
 #include <cmath>
 #include <cstring>
 
+namespace {
+constexpr double kPi = 3.1415926535897932384626433832795;
+constexpr double kAntiDenormal = 1e-30;
+} // namespace
+
 PolesFilter::PolesFilter() {
     this->samplingRate = VIPER_DEFAULT_SAMPLING_RATE;
     this->lower_freq = 160;
@@ -17,22 +22,17 @@ void PolesFilter::Reset() {
 }
 
 void PolesFilter::UpdateCoeff() {
-    this->channels[0].lower_angle =
-        (float) this->lower_freq * (float) M_PI / (float) this->samplingRate;
-    this->channels[1].lower_angle =
-        (float) this->lower_freq * (float) M_PI / (float) this->samplingRate;
-    this->channels[0].upper_angle =
-        (float) this->upper_freq * (float) M_PI / (float) this->samplingRate;
-    this->channels[1].upper_angle =
-        (float) this->upper_freq * (float) M_PI / (float) this->samplingRate;
+    const double sr = static_cast<double>(this->samplingRate);
+    this->channels[0].lower_angle = static_cast<double>(this->lower_freq) * kPi / sr;
+    this->channels[1].lower_angle = static_cast<double>(this->lower_freq) * kPi / sr;
+    this->channels[0].upper_angle = static_cast<double>(this->upper_freq) * kPi / sr;
+    this->channels[1].upper_angle = static_cast<double>(this->upper_freq) * kPi / sr;
 }
 
-static constexpr float kAntiDenormal = 1e-25f;
-
 static inline void DoFilterSide(
-    channel *side, float sample, float *out1, float *out2, float *out3
+    channel *side, double sample, double *out1, double *out2, double *out3
 ) {
-    float oldestSampleIn = side->in[2];
+    const double oldestSampleIn = side->in[2];
     side->in[2] = side->in[1];
     side->in[1] = side->in[0];
     side->in[0] = sample;
@@ -52,11 +52,11 @@ static inline void DoFilterSide(
     *out3 = side->y[3] - side->x[3];
 }
 
-void PolesFilter::DoFilterLeft(float sample, float *out1, float *out2, float *out3) {
+void PolesFilter::DoFilterLeft(double sample, double *out1, double *out2, double *out3) {
     DoFilterSide(&this->channels[0], sample, out1, out2, out3);
 }
 
-void PolesFilter::DoFilterRight(float sample, float *out1, float *out2, float *out3) {
+void PolesFilter::DoFilterRight(double sample, double *out1, double *out2, double *out3) {
     DoFilterSide(&this->channels[1], sample, out1, out2, out3);
 }
 

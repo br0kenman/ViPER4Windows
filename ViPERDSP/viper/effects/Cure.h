@@ -14,7 +14,7 @@ public:
     float GetFeedback();
     float GetLevelDelay();
     struct Crossfeed::Preset GetPreset();
-    void Process(float *buffer, uint32_t size);
+    void Process(double *buffer, uint32_t size);
     void Reset();
     void SetCutoff(uint16_t cutoff);
     void SetEnable(bool enabled);

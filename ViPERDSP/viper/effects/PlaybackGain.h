@@ -7,8 +7,8 @@ class PlaybackGain {
 public:
     PlaybackGain();
 
-    double AnalyseWave(float *samples, uint32_t size);
-    void Process(float *samples, uint32_t size);
+    double AnalyseWave(double *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetEnable(bool enable);
     void SetMaxGainFactor(float maxGainFactor);
@@ -24,8 +24,8 @@ private:
     float ratio1;
     float volume;
     float maxGainFactor;
-    float currentGainL;
-    float currentGainR;
+    double currentGainL;
+    double currentGainR;
     Biquad biquad1;
     Biquad biquad2;
     uint32_t samplingRate;

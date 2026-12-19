@@ -115,6 +115,17 @@ class SharedStats {
   bool get isLowLatency => (streamFlags & 0x10) != 0;
   bool get isMasterBypass => (streamFlags & 0x20) != 0;
   bool get isStdBuffer => (streamFlags & 0x40) != 0;
+  bool get isDouble64Dsp => (streamFlags & 0x80) != 0;
+  bool get isSimdAvx2 => (streamFlags & 0x100) != 0;
+  bool get isSimdAvx512 => (streamFlags & 0x200) != 0;
+
+  String get internalDspLabel {
+    if (streamFlags == 0) return 'Idle';
+    if (!isDouble64Dsp) return '32-bit Float';
+    if (isSimdAvx512) return '64-bit Double (AVX-512)';
+    if (isSimdAvx2) return '64-bit Double (AVX2+FMA)';
+    return '64-bit Double (SSE2)';
+  }
 
   List<double>? _cachedBands;
   List<double>? _cachedPeaks;
@@ -437,6 +448,7 @@ class SharedStatsService {
         _closeHandle(_handle);
         _handle = 0;
       }
+      _lastCommittedSeq = 0;
       return SharedStats();
     }
   }

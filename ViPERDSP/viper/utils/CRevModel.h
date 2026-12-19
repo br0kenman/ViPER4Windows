@@ -11,7 +11,7 @@ public:
     ~CRevModel();
 
     void Mute();
-    void ProcessReplace(float *bufL, float *bufR, uint32_t size);
+    void ProcessReplace(double *bufL, double *bufR, uint32_t size);
     void UpdateCoeffs();
     void Reset();
     void SetSamplingRate(uint32_t samplingRate);
@@ -33,17 +33,17 @@ private:
     void RebuildBuffers();
 
     uint32_t samplingRate;
-    float gain;
-    float roomSize;
-    float internalRoomSize;
-    float damp;
-    float internalDamp;
-    float wet;
-    float wet1;
-    float wet2;
-    float dry;
-    float width;
-    float mode;
+    double gain;
+    double roomSize;
+    double internalRoomSize;
+    double damp;
+    double internalDamp;
+    double wet;
+    double wet1;
+    double wet2;
+    double dry;
+    double width;
+    double mode;
 
     CCombFilter combL[8];
     CCombFilter combR[8];
@@ -51,6 +51,6 @@ private:
     CAllpassFilter allpassL[4];
     CAllpassFilter allpassR[4];
 
-    std::vector<float> bufferPool;
-    float *buffers[24];
+    std::vector<double> bufferPool;
+    double *buffers[24];
 };

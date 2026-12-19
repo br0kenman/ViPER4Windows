@@ -10,16 +10,16 @@ public:
 
     double ProcessSample(double sample);
     void Reset();
-    void SetBandPassParameter(float frequency, uint32_t samplingRate, float qFactor);
+    void SetBandPassParameter(double frequency, uint32_t samplingRate, double qFactor);
     void SetCoeffs(double a0, double a1, double a2, double b0, double b1, double b2);
     void SetHighPassParameter(
-        float frequency,
+        double frequency,
         uint32_t samplingRate,
         double dbGain,
-        float qFactor,
+        double qFactor,
         double param_6
     );
-    void SetLowPassParameter(float frequency, uint32_t samplingRate, float qFactor);
+    void SetLowPassParameter(double frequency, uint32_t samplingRate, double qFactor);
 
 private:
     double x1;

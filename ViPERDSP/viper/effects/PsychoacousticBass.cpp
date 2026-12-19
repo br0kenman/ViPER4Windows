@@ -68,7 +68,7 @@ PsychoacousticBass::PsychoacousticBass() {
     Reset();
 }
 
-void PsychoacousticBass::Process(float *samples, uint32_t size) {
+void PsychoacousticBass::Process(double *samples, uint32_t size) {
     if (!this->enabled) return;
 
     for (uint32_t i = 0; i < size * 2; i += 2) {
@@ -98,14 +98,14 @@ void PsychoacousticBass::Process(float *samples, uint32_t size) {
         harmonicL = this->highpass[0].ProcessSample(harmonicL);
         harmonicR = this->highpass[1].ProcessSample(harmonicR);
 
-        samples[i] = samples[i] + (float) (harmonicL * this->intensity);
-        samples[i + 1] = samples[i + 1] + (float) (harmonicR * this->intensity);
+        samples[i] = samples[i] + harmonicL * static_cast<double>(this->intensity);
+        samples[i + 1] = samples[i + 1] + harmonicR * static_cast<double>(this->intensity);
 
         if (this->originalBassLevel < 1.0f) {
-            double dryL = samples[i] - (float) bassL;
-            double dryR = samples[i + 1] - (float) bassR;
-            samples[i] = (float) (dryL + bassL * this->originalBassLevel);
-            samples[i + 1] = (float) (dryR + bassR * this->originalBassLevel);
+            const double dryL = samples[i] - bassL;
+            const double dryR = samples[i + 1] - bassR;
+            samples[i] = dryL + bassL * static_cast<double>(this->originalBassLevel);
+            samples[i + 1] = dryR + bassR * static_cast<double>(this->originalBassLevel);
         }
     }
 }

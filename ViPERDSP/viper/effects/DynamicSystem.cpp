@@ -8,7 +8,7 @@ DynamicSystem::DynamicSystem() {
     this->dynamicBass.Reset();
 }
 
-void DynamicSystem::Process(float *samples, uint32_t size) {
+void DynamicSystem::Process(double *samples, uint32_t size) {
     if (!this->enable) return;
 
     this->dynamicBass.FilterSamples(samples, size);

@@ -1,15 +1,15 @@
-# ViPER4Windows v2.0.2 (Studio Console Edition)
+# ViPER4Windows v2.1.0 (Studio Console Edition)
 
 <p align="center">
-  <strong>System-Wide 64-bit Windows Audio Processing Object (APO) & Pro-Audio Mastering DSP Console</strong><br>
-  <em>An open-source modification unifying ViPER4Windows / ViPERDSP, JDSP4Linux (JamesDSP), DDCToolbox, EEL_VM, libMultivariateOpt, Open-DSP-Toolbox, and AutoEq / AutoEq.app inside a 64-bit Windows MFX APO (`ViPER4WindowsAPO.dll`) paired with a DAW-grade Flutter desktop console (`ViPER4Windows.exe`).</em>
+  <strong>System-Wide 64-bit Windows Audio Processing Object (APO) & 64-bit Double-Precision Pro-Audio Mastering DSP Console</strong><br>
+  <em>An open-source modification unifying ViPER4Windows / ViPERDSP, JDSP4Linux (JamesDSP), DDCToolbox, EEL_VM, libMultivariateOpt, Open-DSP-Toolbox, AutoEq / AutoEq.app, and 64-bit IEEE-754 double-precision SIMD DSP design inspired by equalizerAPO64 inside a self-contained 64-bit Windows MFX APO (`ViPER4WindowsAPO.dll`, zero external runtime DLLs) paired with a DAW-grade Flutter desktop console (`ViPER4Windows.exe`).</em>
 </p>
 
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows">
-  <img alt="DSP Engine" src="https://img.shields.io/badge/DSP-C%2B%2B20%20APO%20%2B%20EEL2%20VM-1E293B?style=flat-square&logo=cplusplus">
+  <img alt="DSP Engine" src="https://img.shields.io/badge/DSP-64--bit%20Float64%20C%2B%2B20%20SIMD-1E293B?style=flat-square&logo=cplusplus">
   <img alt="Desktop UI" src="https://img.shields.io/badge/GUI-Flutter%20Windows-02569B?style=flat-square&logo=flutter">
-  <img alt="Version" src="https://img.shields.io/badge/Release-v2.0.2%20(Build%20261224)-22C55E?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/Release-v2.1.0%20(Build%20261225)-22C55E?style=flat-square">
   <img alt="Hi-Res DAC" src="https://img.shields.io/badge/Hi--Res%20DAC-32--bit%20%2F%20768%20kHz-FF0000?style=flat-square">
 </p>
 
@@ -31,13 +31,14 @@
 | **EEL_VM** | **James Fung (`@james34602`)**, **Cockos Incorporated** *(WDL / EEL2)*, **Nullsoft, Inc.** *(NS-EEL)* | [james34602/EEL_VM](https://github.com/james34602/EEL_VM) | **GPL-2.0** *(Cockos WDL zlib-like notice on `fft.c`)* | Real-time EEL2 virtual machine synced through commit `e914b46` (`SVF*`, `IIRSOS*`, `SineS*`, `LatticeBurgLPC*`, `importBinaryDoubleFromStr`, `importFLTFromStr`) with strict `NSEEL_RAM_ITEMSPERBLOCK` bounds hardening, `ValidateApoEelFunction` file-I/O sandbox, and x64 SEH crash containment inside `ViPER4WindowsAPO.dll` *(offline CLI scripts in `EEL_VM/scripts/` are replaced by 3 real-time `@init`/`@sample` Liveprog scripts: `svfFilter.eel`, `freqShifterLive.eel`, `sosFilterLive.eel`)*. |
 | **libMultivariateOpt** | **James Fung (`@james34602`)** | [james34602/libMultivariateOpt](https://github.com/james34602/libMultivariateOpt) | **MIT** | Trig-free peaking IIR magnitude optimization methodology (`PracticalExamples/PeakingFit/IIROptimizer.c`) inspiring the built-in DDCToolbox & AutoEq curve fitters. |
 | **Open-DSP-Toolbox** | **James Fung (`@james34602`)** | [james34602/Open-DSP-Toolbox](https://github.com/james34602/Open-DSP-Toolbox) | **GPL-3.0** | Reference biquad pole-radius stability verification and Q / octave-bandwidth math. |
+| **equalizerAPO64** & **equalizer-apo-64** | **TheFireKahuna**, **chebum**, **Jonas Thedering** *(EqualizerAPO 1.4.2)*, **Christian Borss** *(libHybridConv)* | [TheFireKahuna/equalizerAPO64](https://github.com/TheFireKahuna/equalizerAPO64) · [chebum/equalizer-apo-64](https://github.com/chebum/equalizer-apo-64) · [EqualizerAPO](https://sourceforge.net/projects/equalizerapo/) | **GPL-2.0-or-later** *(libHybridConv: **LGPL-2.0-or-later**)* | Architectural blueprint for end-to-end 64-bit IEEE-754 `double` internal APO DSP processing (WASAPI 32-bit float boundary conversion -> 64-bit double bus -> 32-bit float output), runtime-dispatched SSE2 / AVX2+FMA / AVX-512 SIMD kernels, partitioned 64-bit planar FMA convolution with invariant tail-MAC caching, and ParametricEQ `.txt` + numbered vertical rack compatibility *(implemented cleanly from scratch with zero external `libfftw3`/`libsndfile`/`muparserx` DLL dependencies)*. |
 | **SpleeterRT** *(research reference only)* | **James Fung (`@james34602`)** | [james34602/SpleeterRT](https://github.com/james34602/SpleeterRT) | **GPL-3.0** | **Not integrated into `ViPER4WindowsAPO.dll`**: Intel MKL + 4 heavy U-Net neural stem models (>100 MB) and high STFT latency are unsuitable for Windows' real-time `audiodg.exe` APO host. |
 
 ### 2. Embedded C / C++ DSP, Math & Codec Sub-Libraries (`ViPERDSP/`)
 
 | Component | Authors / Copyright Holders | Source / Link | License | Role in `ViPER4WindowsAPO.dll` |
 | :--- | :--- | :--- | :--- | :--- |
-| **pffft** & **FFTPACKv5** | **Julien Pommier** (2013) · **Dr. Paul Swarztrauber / UCAR-NCAR** (1985 / 2004) | [jpommier/pffft](https://bitbucket.org/jpommier/pffft) | **FFTPACKv5 BSD-like** | SIMD Fast Fourier Transform engine for real-time spectrum metering, Linear-Phase EQ, and ArbFIR synthesis. |
+| **pffft** & **FFTPACKv5** | **Julien Pommier** (2013) · **Dr. Paul Swarztrauber / UCAR-NCAR** (1985 / 2004) | [jpommier/pffft](https://bitbucket.org/jpommier/pffft) | **FFTPACKv5 BSD-like** | SIMD Fast Fourier Transform engine used for real-time 60 fps GUI spectrum metering (`Visualizer.cpp`), alongside the self-contained 64-bit `DoubleFft` + `PConvDouble` SIMD engine for audio-path Linear-Phase EQ, ArbFIR synthesis, Convolver, and VHE. |
 | **BS2B** *(Bauer Stereophonic-to-Binaural DSP)* | **Boris Mikhaylov** *(ported via JDSP4Linux `bs2b.c`)* | [bs2b.sourceforge.net](http://bs2b.sourceforge.net/) | **MIT** | Headphone crossfeed processor (`ViPERDSP/viper/effects/BS2B.*`). |
 | **Freeverb** (`CRevModel`) | **Jezar at Dreampoint** | Classic Freeverb reference | **Public Domain** | Schroeder comb/allpass room reverberation architecture (`ViPERDSP/viper/utils/CRevModel.*`). |
 | **WDL / NS-EEL / `djbfft`** | **Cockos Incorporated** (2004–2013) · **Nullsoft, Inc.** (1999–2003) · **D. J. Bernstein** (1999) | [REAPER / WDL](https://www.cockos.com/wdl/) | **zlib-like / GPL-2.0** | Core EEL2 compiler, runtime VM (`nseel-compiler.c`, `nseel-ram.c`), and `fft.c` FFT routines. |
@@ -89,9 +90,9 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 
 ### 6. Open-Source Format Compatibility & UI Workflow
 - **[Hangout.Audio](https://graph.hangout.audio/) / [eq.hangout.audio](https://eq.hangout.audio/)**: Bidirectional Share PEQ URL format compatibility, 4-rig measurement workflow (`EQ Tool`, `B&K 5128`, `IEC 711`, `GRAS 43AG-7`), and DF-compensated plot ergonomics.
-- **EqualizerAPO** *(Jonas Thedering, GPL-2.0)*: ParametricEQ `.txt` import/export compatibility and numbered vertical rack signal-chain workflow.
+- **EqualizerAPO** *(Jonas Thedering, **GPL-2.0-or-later**)*, **equalizer-apo-64** *(chebum, **GPL-2.0-or-later**)*, **equalizerAPO64** *(TheFireKahuna, **GPL-2.0-or-later**)*, & **libHybridConv** *(Christian Borss, **LGPL-2.0-or-later**)*: ParametricEQ `.txt` import/export compatibility, numbered vertical rack signal-chain workflow, and the 64-bit IEEE-754 `double` + AVX2/AVX-512 SIMD internal APO DSP design.
 
-> **Licensing Reminder:** Because the upstream ViPER4Windows / ViPERFX_RE DSP base carries no permissive open-source redistribution license (personal, non-commercial use only) while integrated JamesDSP/DDCToolbox/EEL_VM components are GPL-2.0/GPL-3.0, HPA is LGPL-2.1+, and AutoEq/libMultivariateOpt/BS2B/Flutter packages are MIT/BSD-3-Clause/SIL OFL, treat this modified build strictly for **personal, non-commercial study and desktop audio use**, and retain all upstream attribution and license notices.
+> **Licensing Reminder:** Because the upstream ViPER4Windows / ViPERFX_RE DSP base carries no permissive open-source redistribution license (personal, non-commercial use only) while integrated JamesDSP/DDCToolbox/EEL_VM/EqualizerAPO-inspired components are GPL-2.0-or-later/GPL-3.0, HPA/libHybridConv concepts are LGPL-2.0-or-later/LGPL-2.1+, and AutoEq/libMultivariateOpt/BS2B/Flutter packages are MIT/BSD-3-Clause/SIL OFL, treat this modified build strictly for **personal, non-commercial study and desktop audio use**, and retain all upstream attribution and license notices.
 
 ---
 
@@ -121,16 +122,26 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
               ▼                                    ▼
 ┌──────────────────────────────────────────────────────────────────────────────────┐
 │  ViPER4WindowsAPO.dll (64-bit Windows MFX COM APO inside audiodg.exe)            │
-│  • Native 32-bit Float Hi-Res Pipeline up to 768 kHz (44.1..768 kHz)             │
-│  • MMCSS "Audio" Priority Watcher • Deferred Probe Init • Zero-Dropout Swap      │
-│  • FTZ/DAZ Denormal Protection • x64 SEH + File-I/O Sandbox for EEL2 Scripts     │
-│  • 4× True-Peak ISP Limiter + Shaped Dither • Configurable 8-Stage Signal Chain  │
+│  • End-to-End 64-bit IEEE-754 Double Internal DSP Bus (44.1 kHz – 768 kHz)       │
+│  • Runtime-Dispatched SIMD Kernels: SSE2 / AVX2+FMA3 / AVX-512 (Zero ISA Leak)   │
+│  • Self-Contained DoubleFft + PConvDouble (Tail-MAC Cache + 10ms Cosine Swap)    │
+│  • Zero External Runtime DLLs • /fp:precise • Scoped FTZ/DAZ Denormal Guard      │
+│  • MMCSS "Audio" Priority Watcher • Deferred Probe Init • Zero RT Heap Allocs    │
+│  • x64 SEH + File-I/O Sandbox for EEL2 Liveprog Scripts (32-bit Float EEL_VM)    │
+│  • 4× True-Peak ISP Limiter + 53-bit Shaped Dither • 8-Stage Signal Chain        │
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
 ## Key Features
+
+### 0. End-to-End 64-bit IEEE-754 Double-Precision DSP & Runtime SIMD (`v2.1.0`)
+- **Full 64-bit `double` Internal Audio Pipeline**: WASAPI 32-bit `float` frames are widened to 64-bit IEEE-754 `double` at APO entry via SIMD, processed across all 30 DSP modules & utilities (Parametric EQ, ViPER-DDC, DynamicEQ, ArbEQ, Convolver, VHE, FET Compressor, 5-Band MBC, Reverberation, Tube/AnalogX, Bass/Clarity, Limiter, etc.) with `-300+ dB` internal quantization headroom (verified `< -160 dBFS` noise floor across extreme `-30 dB -> 10-band high-Q PEQ @ 192 kHz -> +30 dB` gain staging), and narrowed back to 32-bit `float` at WASAPI output.
+- **Runtime-Dispatched SSE2 / AVX2+FMA3 / AVX-512 SIMD**: Full CPUID + OS `XCR0` detection selects the highest safe SIMD tier at runtime with isolated per-file `/arch:AVX2` + `/GL-` and `/arch:AVX512` + `/GL-` translation units (zero VEX/EVEX instruction leakage into SSE2 code paths; safe on every x64 CPU from Core 2 / Nehalem to Zen 4 / Tiger Lake+).
+- **Self-Contained 64-bit `DoubleFft` & `PConvDouble`**: Pure C++20 64-bit real FFT and zero-latency partitioned overlap-save convolver with planar FMA complex MAC, invariant `tailAccum` partition caching, adaptive partition sizing (`512..4096`), 64-bit Lanczos-3 IR resampling, and a 10 ms zero-RT-free cosine crossfade swap on live IR switching — with **zero external runtime DLLs** (`libfftw3`, `libsndfile`, `muparserx` not needed).
+- **2×2 Mid/Side Linear-Phase FIR EQ**: Zero-RT-allocation 64-bit overlap-add Linear-Phase Parametric EQ with fused `[H_LL, H_LR; H_RL, H_RR]` M/S matrix convolution and off-RT kernel rebuild.
+- **Live Pipeline Telemetry & Honest EEL_VM Scope**: `Driver Status -> Active Audio Pipeline` reports live `Internal DSP` precision and active SIMD tier (`FLOAT64_DSP | AVX512` / `AVX2+FMA` / `SSE2`). Note: `Liveprog` user `.eel` scripts continue executing inside the 32-bit float `EEL_VM` (`NSEEL_VM_regvar`) SEH sandbox with clean `double <-> float` boundary conversion and finite-value clamping.
 
 ### 1. Mastering Equalizer Suite (Zero-Latency / Natural 2× OS / Linear FIR)
 - **3 Selectable Phase Engines**: Classic Minimum-Phase (`0 ms`), **Natural-Phase 2× Oversampled**, and **Linear-Phase 1024-tap Symmetric FIR**.
@@ -211,7 +222,7 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 # Adjust MSBuild.exe path to your Visual Studio installation (vswhere / 2022 / 2026)
 $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
   -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
-$env:CL = '/DVERSION_CODE=261224 /DVERSION_NAME=\"2.0.2\"'
+$env:CL = '/DVERSION_CODE=261225 /DVERSION_NAME=\"2.1.0\"'
 & $msbuild "ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj" /p:Configuration=Release /p:Platform=x64 /m /v:minimal
 
 # 2. Analyze, Test (200+ unit & widget tests) & Build Flutter Windows Desktop Release
@@ -233,7 +244,7 @@ Set-Location ..
 
 | Directory | Description |
 | :--- | :--- |
-| `ViPERDSP/` | Core C++20 DSP static library (ViPERDSP + JamesDSP effects, `pffft`, EEL2 VM `e914b46` w/ SEH containment & file-I/O sandbox, `libsamplerate`, HPA, SOLVOPT, `dr_libs`, BS2B, Freeverb, Convolver, DDC, Mastering PEQ, DynamicEQ, 4× True-Peak ISP Limiter, ISO 226, LR4 Bass Mono, Signal Generator, BS.1770-4 metering) |
+| `ViPERDSP/` | Core C++20 64-bit `double` DSP static library (runtime-dispatched SSE2/AVX2+FMA/AVX-512 SIMD kernels, self-contained `DoubleFft` & `PConvDouble`, ViPERDSP + JamesDSP effects, `pffft` for GUI visualizer, EEL2 VM `e914b46` w/ SEH containment & file-I/O sandbox, `libsamplerate`, HPA, SOLVOPT, `dr_libs`, BS2B, Freeverb, Convolver w/ 10ms cosine crossfade, DDC, 64-bit Mastering PEQ w/ 2×2 M/S Linear FIR, DynamicEQ, 4× True-Peak ISP Limiter + 53-bit shaped dither, ISO 226, LR4 Bass Mono, Signal Generator, BS.1770-4 metering) |
 | `ViPER4WindowsAPO/` | 64-bit Windows MFX COM Audio Processing Object DLL (`ViPER4WindowsAPO.dll`), `SharedParams` (1392 B), `SharedStats v4` (9916 B), `BulkData v2` (8 MB), `LiveprogConsole`, MMCSS watcher, rotated logger |
 | `ViPER4Windows/` | Flutter Windows desktop console, native Win32 FFI automation (`studio_native.cpp`, `target_curve_decoder.cpp` w/ WASAPI Loopback 24-bit WAV Recorder & `dr_libs` WAV/MP3/FLAC Target Curve), bundled `DDCData.json`, `VDCIndex.txt`, Inter font (`SIL OFL 1.1`), 47 `.eel` scripts, 4 bundled True-Stereo 4-ch HRTF WAV IRs, AutoEq.app & Hangout.Audio engines, DDCToolbox, Convolver Studio, 5-preset Modular Meter Bar, calibrated 6-panel Studio Strip & Compact Meter pop-out docks, and 200+ unit/widget regression tests |
 | `Installer/` | Inno Setup 6 script (`ViPER4Windows.iss`) with safe `Audiosrv` stop/restart, COM APO registration, and full uninstaller restore |

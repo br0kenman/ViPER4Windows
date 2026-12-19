@@ -7,11 +7,11 @@ class TimeConstDelay {
 public:
     TimeConstDelay();
 
-    float ProcessSample(float sample);
+    double ProcessSample(double sample);
     void SetParameters(uint32_t samplingRate, float delay);
 
 private:
-    std::vector<float> samples;
+    std::vector<double> samples;
     uint32_t offset;
     uint32_t sampleCount;
 };

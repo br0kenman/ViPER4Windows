@@ -12,8 +12,8 @@ public:
     Crossfeed();
 
     void Reset();
-    void ProcessFrames(float *buffer, uint32_t size);
-    void FilterSample(float *sample);
+    void ProcessFrames(double *buffer, uint32_t size);
+    void FilterSample(double *sample);
     uint16_t GetCutoff();
     float GetFeedback();
     float GetLevelDelay();
@@ -25,11 +25,11 @@ public:
 
 private:
     uint32_t samplingRate;
-    float a0_lo, b1_lo;
-    float a0_hi, b1_hi, a1_hi;
-    float gain;
+    double a0_lo, b1_lo;
+    double a0_hi, b1_hi, a1_hi;
+    double gain;
     struct {
-        float asis[2], lo[2], hi[2];
+        double asis[2], lo[2], hi[2];
     } lfs;
     struct Preset preset;
 };

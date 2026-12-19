@@ -7,7 +7,7 @@ class Reverberation {
 public:
     Reverberation();
 
-    void Process(float *buffer, uint32_t size);
+    void Process(double *buffer, uint32_t size);
     void Reset();
     void SetDamp(float value);
     void SetDry(float value);

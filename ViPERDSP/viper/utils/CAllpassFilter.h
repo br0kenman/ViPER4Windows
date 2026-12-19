@@ -6,15 +6,15 @@ class CAllpassFilter {
 public:
     CAllpassFilter();
 
-    float GetFeedback();
+    double GetFeedback();
     void Mute();
-    float Process(float sample);
-    void SetBuffer(float *buffer, uint32_t size);
-    void SetFeedback(float feedback);
+    double Process(double sample);
+    void SetBuffer(double *buffer, uint32_t size);
+    void SetFeedback(double feedback);
 
 private:
-    float feedback;
-    float *buffer;
+    double feedback;
+    double *buffer;
     uint32_t bufferSize;
     uint32_t bufferIndex;
 };

@@ -6,8 +6,8 @@ APO_PROJ  = ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj
 ISS_FILE  = Installer\ViPER4Windows.iss
 UI_DIR    = ViPER4Windows
 
-VERSION_NAME ?= 2.0.2
-VERSION_CODE ?= 261224
+VERSION_NAME ?= 2.1.0
+VERSION_CODE ?= 261225
 
 .PHONY: all app driver installer clean l10n assets
 

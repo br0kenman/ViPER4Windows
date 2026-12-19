@@ -12,10 +12,10 @@ PassFilter::PassFilter() :
     Reset();
 }
 
-void PassFilter::ProcessFrames(float *buffer, uint32_t size) {
+void PassFilter::ProcessFrames(double *buffer, uint32_t size) {
     for (uint32_t x = 0; x < size; x++) {
-        float left = buffer[2 * x];
-        float right = buffer[2 * x + 1];
+        double left = buffer[2 * x];
+        double right = buffer[2 * x + 1];
 
         left = do_filter_lh(this->filters[2], left);
         left = do_filter_lh(this->filters[0], left);
@@ -29,16 +29,16 @@ void PassFilter::ProcessFrames(float *buffer, uint32_t size) {
 
 void PassFilter::Reset() {
     float cutoff;
-    if (this->samplingRate < 44100) {
-        cutoff = (float) this->samplingRate - 100.0f;
+    if (this->samplingRate < 44100u) {
+        cutoff = static_cast<float>(this->samplingRate) - 100.0f;
     } else {
-        cutoff = 18000.0;
+        cutoff = 18000.0f;
     }
 
     this->filters[0].setLPF(cutoff, this->samplingRate);
     this->filters[1].setLPF(cutoff, this->samplingRate);
-    this->filters[2].setHPF(10.0, this->samplingRate);
-    this->filters[3].setHPF(10.0, this->samplingRate);
+    this->filters[2].setHPF(10.0f, this->samplingRate);
+    this->filters[3].setHPF(10.0f, this->samplingRate);
 
     this->filters[0].Mute();
     this->filters[1].Mute();

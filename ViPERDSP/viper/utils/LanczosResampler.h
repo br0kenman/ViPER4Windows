@@ -16,24 +16,33 @@ inline double Sinc(double x) {
 }
 
 // Band-limited Lanczos-3 FIR impulse-response resampler for 1/2/4-channel
-// interleaved kernels. Preserves continuous-time convolution passband gain
-// (0 dB match across 8..384+ kHz via analytical impulse-density scaling
-// min(srcRate, dstRate) / dstRate) and applies a 3-source-sample causal
-// pre-shift (~0.06 ms @ 48 kHz) so minimum-phase peaks at frame 0 retain 100%
-// of their Lanczos-3 lobe energy without edge clipping.
-inline std::vector<float> ResampleImpulseInterleaved(
-    const float *src,
+// interleaved kernels (64-bit IEEE-754 double precision). Preserves
+// continuous-time convolution passband gain (0 dB match across 8..768 kHz via
+// analytical impulse-density scaling min(srcRate, dstRate) / dstRate) and
+// applies a 3-source-sample causal pre-shift (~0.06 ms @ 48 kHz) so
+// minimum-phase peaks at frame 0 retain 100% of their Lanczos-3 lobe energy.
+template <typename SampleT>
+inline std::vector<double> ResampleImpulseInterleavedDouble(
+    const SampleT *src,
     uint32_t srcFrames,
     uint32_t channels,
     uint32_t srcRate,
     uint32_t dstRate,
     uint32_t maxDstFrames = 1500000u
 ) {
-    if (!src || srcFrames == 0 || channels == 0 || srcRate == 0 || dstRate == 0) {
+    if (!src || srcFrames == 0 || channels == 0 || channels > 4u
+        || srcRate < 8000u || srcRate > 768000u
+        || dstRate < 8000u || dstRate > 768000u
+        || maxDstFrames < 16u) {
         return {};
     }
     if (srcRate == dstRate) {
-        return std::vector<float>(src, src + static_cast<size_t>(srcFrames) * channels);
+        const size_t total = static_cast<size_t>(srcFrames) * channels;
+        std::vector<double> out(total);
+        for (size_t i = 0; i < total; ++i) {
+            out[i] = static_cast<double>(src[i]);
+        }
+        return out;
     }
 
     const double ratio = static_cast<double>(srcRate) / static_cast<double>(dstRate);
@@ -46,15 +55,13 @@ inline std::vector<float> ResampleImpulseInterleaved(
     const int support = static_cast<int>(std::ceil(static_cast<double>(kLobes) / lpScale));
     const double preShiftSrc = static_cast<double>(support);
 
-    const uint32_t dstFrames = std::clamp<uint32_t>(
-        static_cast<uint32_t>(
-            std::llround((static_cast<double>(srcFrames) + 2.0 * preShiftSrc) / ratio)
-        ),
-        16u,
-        maxDstFrames
+    const int64_t rawDstFrames =
+        std::llround((static_cast<double>(srcFrames) + 2.0 * preShiftSrc) / ratio);
+    const uint32_t dstFrames = static_cast<uint32_t>(
+        std::clamp<int64_t>(rawDstFrames, 16, static_cast<int64_t>(maxDstFrames))
     );
 
-    std::vector<float> dst(static_cast<size_t>(dstFrames) * channels, 0.0f);
+    std::vector<double> dst(static_cast<size_t>(dstFrames) * channels, 0.0);
     std::vector<double> acc(channels, 0.0);
 
     for (uint32_t i = 0; i < dstFrames; ++i) {
@@ -75,10 +82,29 @@ inline std::vector<float> ResampleImpulseInterleaved(
         }
         const size_t baseDst = static_cast<size_t>(i) * channels;
         for (uint32_t c = 0; c < channels; ++c) {
-            dst[baseDst + c] = static_cast<float>(acc[c] * norm);
+            dst[baseDst + c] = acc[c] * norm;
         }
     }
     return dst;
+}
+
+// Float32 wrapper retained for compatibility with callers passing float buffers.
+inline std::vector<float> ResampleImpulseInterleaved(
+    const float *src,
+    uint32_t srcFrames,
+    uint32_t channels,
+    uint32_t srcRate,
+    uint32_t dstRate,
+    uint32_t maxDstFrames = 1500000u
+) {
+    const std::vector<double> resampled = ResampleImpulseInterleavedDouble(
+        src, srcFrames, channels, srcRate, dstRate, maxDstFrames
+    );
+    std::vector<float> out(resampled.size());
+    for (size_t i = 0; i < resampled.size(); ++i) {
+        out[i] = static_cast<float>(resampled[i]);
+    }
+    return out;
 }
 
 } // namespace LanczosResampler

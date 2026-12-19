@@ -1,7 +1,7 @@
 #include "Polyphase.h"
 #include "../constants.h"
 
-static const float POLYPHASE_COEFFICIENTS_2[] = {
+static const double POLYPHASE_COEFFICIENTS_2[] = {
     -0.002339, -0.002073, -0.001940, -0.001675, -0.001515, -0.001329, -0.001223,
     -0.001037, -0.000904, -0.000851, -0.000532, -0.000851, -0.000106, -0.001010,
     0.000558,  -0.001435, 0.001302,  -0.001967, 0.002259,  -0.002605, 0.003216,
@@ -13,7 +13,7 @@ static const float POLYPHASE_COEFFICIENTS_2[] = {
     -0.004970, -0.004253, -0.003987, -0.003482, -0.003216, -0.002871, -0.002578
 };
 
-static const float POLYPHASE_COEFFICIENTS_OTHER[] = {
+static const double POLYPHASE_COEFFICIENTS_OTHER[] = {
     -0.014194, -0.002339, -0.006220, -0.019722, -0.020626, -0.014885, -0.012240,
     -0.012386, -0.011801, -0.011376, -0.016293, -0.018845, -0.018327, -0.013902,
     -0.014951, -0.015895, -0.019044, -0.017928, -0.020094, -0.017715, -0.018845,
@@ -33,7 +33,7 @@ Polyphase::Polyphase(int param_1) :
     if (param_1 == 2) {
         this->fir1.LoadCoefficients(POLYPHASE_COEFFICIENTS_2, 63, 1008);
         this->fir2.LoadCoefficients(POLYPHASE_COEFFICIENTS_2, 63, 1008);
-    } else { // if (param_1 < 2)
+    } else {
         this->fir1.LoadCoefficients(POLYPHASE_COEFFICIENTS_OTHER, 63, 1008);
         this->fir2.LoadCoefficients(POLYPHASE_COEFFICIENTS_OTHER, 63, 1008);
     }
@@ -43,7 +43,7 @@ uint32_t Polyphase::GetLatency() {
     return 63;
 }
 
-uint32_t Polyphase::Process(float *samples, uint32_t size) {
+uint32_t Polyphase::Process(double *samples, uint32_t size) {
     if (this->waveBuffer1.PushSamples(samples, size)) {
         while (this->waveBuffer1.GetBufferOffset() >= 1008) {
             if (this->waveBuffer1.PopSamples(this->buffer, 1008, false) == 1008) {

@@ -9,7 +9,7 @@ class SpectrumExtend {
 public:
     SpectrumExtend();
 
-    void Process(float *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetEnable(bool enable);
     void SetExciter(float value);

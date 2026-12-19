@@ -7,7 +7,7 @@ class LUFSTargeting {
 public:
     LUFSTargeting();
 
-    void Process(float *samples, uint32_t size);
+    void Process(double *samples, uint32_t size);
     void Reset();
     void SetEnable(bool enable);
     void SetMaxGain(float maxGainDB);
