@@ -8,11 +8,26 @@ import 'package:viper4windows/models/dynamic_system_preset.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/widgets/effect_card.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
+import 'package:viper4windows/widgets/rack_grid.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/theme/theme_controller.dart';
 import 'package:viper4windows/l10n/app_localizations.dart';
+import 'package:viper4windows/widgets/searchable_picker.dart';
+import 'package:viper4windows/widgets/file_analysis_panels.dart';
+import 'package:viper4windows/screens/ddc_toolbox_screen.dart';
+import 'package:viper4windows/screens/convolver_studio_screen.dart';
+import 'package:viper4windows/services/profile_file_manager.dart';
+import 'package:viper4windows/utils/folder_launcher.dart';
 
 class DynamicsPage extends StatefulWidget {
-  const DynamicsPage({super.key});
+  final VoidCallback? onOpenDdcToolbox;
+  final VoidCallback? onOpenConvolverStudio;
+
+  const DynamicsPage({
+    super.key,
+    this.onOpenDdcToolbox,
+    this.onOpenConvolverStudio,
+  });
 
   @override
   State<DynamicsPage> createState() => _DynamicsPageState();
@@ -24,6 +39,18 @@ class _DynamicsPageState extends State<DynamicsPage> {
   int _mbcSelectedBand = 0;
 
   @override
+  void initState() {
+    super.initState();
+    // Start from the persisted builtin device instead of always builtin 0.
+    // (The selected user preset name is not persisted, so only builtins can
+    // be restored here.)
+    final device = context.read<ViperState>().active.dynamicSystem.device;
+    if (device > 0 && device < DsDevices.builtins.length) {
+      _selectedDsPreset = device;
+    }
+  }
+
+  @override
   void dispose() {
     _dsPresetNameController.dispose();
     super.dispose();
@@ -31,29 +58,45 @@ class _DynamicsPageState extends State<DynamicsPage> {
 
   @override
   Widget build(BuildContext context) {
+    ViperThemeScope.of(context);
     final state = context.watch<ViperState>();
     final l = S.of(context)!;
 
+    final s = state.active;
+    final activeCount = state.masterEnabled
+        ? [
+            s.dynamicSystem.enabled,
+            s.fet.enabled,
+            s.mbc.enabled,
+            s.agc.enabled,
+            s.lufs.enabled,
+            s.ddc.enabled,
+            s.convolver.enabled,
+            s.speakerCorrection.enabled,
+          ].where((e) => e).length
+        : 0;
+
     return ScaffoldPage.scrollable(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       children: [
-        Text(
-          l.pageDynamics,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.accent,
-          ),
+        StudioPageHeader(
+          title: 'Dynamics & IR',
+          subtitle:
+              'FET and 5-band dynamics, LUFS loudness normalization, ViPER-DDC and FFT convolver',
+          activeModuleCount: activeCount,
         ),
-        const SizedBox(height: 16),
-        _buildDynamicSystem(state, l),
-        _buildFetCompressor(state, l),
-        _buildMbc(state, l),
-        _buildPlaybackGain(state, l),
-        _buildLufs(state, l),
-        _buildDdc(context, state, l),
-        _buildConvolver(context, state, l),
-        _buildSpeakerOptimization(state, l),
+        ResponsiveRackGrid(
+          children: [
+            _buildDynamicSystem(state, l),
+            _buildFetCompressor(state, l),
+            _buildMbc(state, l),
+            _buildPlaybackGain(state, l),
+            _buildLufs(state, l),
+            _buildSpeakerOptimization(state, l),
+            _buildDdc(context, state, l),
+            _buildConvolver(context, state, l),
+          ],
+        ),
       ],
     );
   }
@@ -76,11 +119,19 @@ class _DynamicsPageState extends State<DynamicsPage> {
           value: 1000 + i,
           child: Text(
             userPresets[i],
-            style: TextStyle(fontSize: 12, color: AppColors.accent),
+            style: TextStyle(fontSize: 12, color: AppColors.accentText),
           ),
         );
       }),
     ];
+
+    // Guard against a stale selection: a user preset can be deleted/renamed
+    // elsewhere, leaving _selectedDsPreset pointing at a value that is no
+    // longer in the item list: fall back to the persisted builtin device.
+    final int device = state.active.dynamicSystem.device;
+    final int selectedPreset = items.any((it) => it.value == _selectedDsPreset)
+        ? _selectedDsPreset
+        : (device >= 0 && device < DsDevices.builtins.length ? device : 0);
 
     return EffectCard(
       title: l.dynamicSystem,
@@ -93,7 +144,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
           Row(
             children: [
               SizedBox(
-                width: 100,
+                width: 104,
                 child: Text(
                   l.preset,
                   style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
@@ -101,7 +152,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
               ),
               Expanded(
                 child: ComboBox<int>(
-                  value: _selectedDsPreset,
+                  value: selectedPreset,
                   items: items,
                   onChanged: (v) {
                     if (v == null) return;
@@ -124,17 +175,30 @@ class _DynamicsPageState extends State<DynamicsPage> {
                 icon: const Icon(FluentIcons.save, size: 14),
                 onPressed: () => _showDsSaveDialog(context, state, l),
               ),
-              if (_selectedDsPreset >= 1000)
-                IconButton(
-                  icon: Icon(FluentIcons.delete, size: 14, color: Colors.red),
-                  onPressed: () {
-                    final idx = _selectedDsPreset - 1000;
-                    if (idx < userPresets.length) {
-                      state.deleteDsPreset(userPresets[idx]);
-                      setState(() => _selectedDsPreset = 0);
-                    }
-                  },
+              const SizedBox(width: 4),
+              Tooltip(
+                message: selectedPreset >= 1000
+                    ? 'Delete user preset'
+                    : 'Built-in presets cannot be deleted',
+                child: IconButton(
+                  icon: Icon(
+                    FluentIcons.delete,
+                    size: 14,
+                    color: selectedPreset >= 1000
+                        ? Colors.red
+                        : AppColors.disabledText,
+                  ),
+                  onPressed: selectedPreset >= 1000
+                      ? () {
+                          final idx = selectedPreset - 1000;
+                          if (idx < userPresets.length) {
+                            state.deleteDsPreset(userPresets[idx]);
+                            setState(() => _selectedDsPreset = 0);
+                          }
+                        }
+                      : null,
                 ),
+              ),
             ],
           ),
           LabeledSlider(
@@ -227,6 +291,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
             min: -48,
             max: 0,
             divisions: 48,
+            unit: 'dB',
             valueFormatter: (v) => '${v.round()} dB',
             onChanged: (v) => state.update((s) => s.fet.threshold = v.round()),
           ),
@@ -235,6 +300,9 @@ class _DynamicsPageState extends State<DynamicsPage> {
             value: state.active.fet.ratio.toDouble(),
             min: 0,
             max: 200,
+            decimals: 1,
+            toDisplay: (raw) => raw / 100.0,
+            fromDisplay: (disp) => disp * 100.0,
             valueFormatter: (v) => (v / 100).toStringAsFixed(1),
             onChanged: (v) => state.update((s) => s.fet.ratio = v.round()),
           ),
@@ -249,6 +317,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
             min: 0,
             max: 12,
             divisions: 12,
+            unit: 'dB',
             valueFormatter: (v) => '${v.round()} dB',
             enabled: !state.active.fet.autoKnee,
             onChanged: (v) => state.update((s) => s.fet.knee = v.round()),
@@ -258,6 +327,10 @@ class _DynamicsPageState extends State<DynamicsPage> {
             value: state.active.fet.kneeMulti.toDouble(),
             min: 0,
             max: 400,
+            decimals: 1,
+            unit: 'x',
+            toDisplay: (raw) => raw / 100.0,
+            fromDisplay: (disp) => disp * 100.0,
             valueFormatter: (v) => '${(v / 100).toStringAsFixed(1)}x',
             onChanged: (v) => state.update((s) => s.fet.kneeMulti = v.round()),
           ),
@@ -358,11 +431,13 @@ class _DynamicsPageState extends State<DynamicsPage> {
       child: Column(
         children: [
           const SizedBox(height: 8),
-          Row(
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
             children: List.generate(5, (i) {
               final selected = i == band;
-              return Padding(
-                padding: const EdgeInsets.only(right: 4),
+              return SizedBox(
+                width: 58,
                 child: ToggleButton(
                   checked: selected,
                   onChanged: (_) => setState(() => _mbcSelectedBand = i),
@@ -371,7 +446,9 @@ class _DynamicsPageState extends State<DynamicsPage> {
                       backgroundColor: WidgetStateProperty.all(
                         AppColors.accent,
                       ),
-                      foregroundColor: WidgetStateProperty.all(Colors.white),
+                      foregroundColor: WidgetStateProperty.all(
+                        AppColors.onAccent,
+                      ),
                       shape: WidgetStateProperty.all(
                         RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(4),
@@ -416,7 +493,12 @@ class _DynamicsPageState extends State<DynamicsPage> {
                   : 20000;
               return Text(
                 '$lowFreq - ${band < 4 ? "$highFreq" : "20000+"} Hz',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                style: TextStyle(
+                  fontFamily: 'Consolas',
+                  fontSize: 11,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: AppColors.subtitleText,
+                ),
               );
             },
           ),
@@ -441,6 +523,9 @@ class _DynamicsPageState extends State<DynamicsPage> {
             value: state.active.mbc.ratios[band].toDouble(),
             min: 0,
             max: 200,
+            decimals: 1,
+            toDisplay: (raw) => raw / 100.0,
+            fromDisplay: (disp) => disp * 100.0,
             valueFormatter: (v) => (v / 100).toStringAsFixed(1),
             onChanged: (v) =>
                 state.update((s) => s.mbc.ratios[band] = v.round()),
@@ -512,6 +597,10 @@ class _DynamicsPageState extends State<DynamicsPage> {
             value: state.active.mbc.kneeMultis[band].toDouble(),
             min: 0,
             max: 400,
+            decimals: 1,
+            unit: 'x',
+            toDisplay: (raw) => raw / 100.0,
+            fromDisplay: (disp) => disp * 100.0,
             valueFormatter: (v) => '${(v / 100).toStringAsFixed(1)}x',
             onChanged: (v) =>
                 state.update((s) => s.mbc.kneeMultis[band] = v.round()),
@@ -557,17 +646,22 @@ class _DynamicsPageState extends State<DynamicsPage> {
             state.active.mbc.noClips[band],
             (v) => state.update((s) => s.mbc.noClips[band] = v),
           ),
-          if (band < 4)
-            LabeledSlider(
-              label: l.crossover,
-              value: state.active.mbc.crossovers[band].toDouble(),
-              min: 20,
-              max: 20000,
-              divisions: 3996,
-              valueFormatter: (v) => '${v.round()} Hz',
-              onChanged: (v) =>
-                  state.update((s) => s.mbc.crossovers[band] = v.round()),
-            ),
+          LabeledSlider(
+            label: l.crossover,
+            value: band < 4
+                ? state.active.mbc.crossovers[band].toDouble()
+                : 20000.0,
+            min: 20,
+            max: 20000,
+            divisions: 3996,
+            enabled: band < 4,
+            valueFormatter: (v) => band < 4 ? '${v.round()} Hz' : '20k+ Hz',
+            onChanged: (v) {
+              if (band < 4) {
+                state.update((s) => s.mbc.crossovers[band] = v.round());
+              }
+            },
+          ),
         ],
       ),
     );
@@ -587,6 +681,10 @@ class _DynamicsPageState extends State<DynamicsPage> {
             value: state.active.agc.strength.toDouble(),
             min: 50,
             max: 300,
+            decimals: 1,
+            unit: 'x',
+            toDisplay: (raw) => raw / 100.0,
+            fromDisplay: (disp) => disp * 100.0,
             valueFormatter: (v) => '${(v / 100).toStringAsFixed(1)}x',
             onChanged: (v) => state.update((s) => s.agc.strength = v.round()),
           ),
@@ -595,6 +693,10 @@ class _DynamicsPageState extends State<DynamicsPage> {
             value: state.active.agc.maxGain.toDouble(),
             min: 100,
             max: 1000,
+            decimals: 1,
+            unit: 'x',
+            toDisplay: (raw) => raw / 100.0,
+            fromDisplay: (disp) => disp * 100.0,
             valueFormatter: (v) => '${(v / 100).toStringAsFixed(1)}x',
             onChanged: (v) => state.update((s) => s.agc.maxGain = v.round()),
           ),
@@ -603,10 +705,14 @@ class _DynamicsPageState extends State<DynamicsPage> {
             value: state.active.agc.outputThreshold.toDouble(),
             min: 30,
             max: 100,
+            decimals: 1,
+            unit: 'dB',
+            toDisplay: (pct) => pct > 0 ? 20.0 * log(pct / 100.0) / ln10 : -10.5,
+            fromDisplay: (db) => 100.0 * pow(10.0, db / 20.0),
             valueFormatter: (v) {
               final pct = v.round();
               final dB = pct > 0 ? 20.0 * log(pct / 100.0) / ln10 : -99.9;
-              return '${dB.toStringAsFixed(1)}dB';
+              return '${dB.toStringAsFixed(1)} dB';
             },
             onChanged: (v) =>
                 state.update((s) => s.agc.outputThreshold = v.round()),
@@ -630,6 +736,10 @@ class _DynamicsPageState extends State<DynamicsPage> {
             value: state.active.lufs.target.toDouble(),
             min: 80,
             max: 240,
+            decimals: 1,
+            unit: 'LUFS',
+            toDisplay: (raw) => raw / -10.0,
+            fromDisplay: (disp) => disp * -10.0,
             valueFormatter: (v) => '${(v / -10.0).toStringAsFixed(1)} LUFS',
             onChanged: (v) => state.update((s) => s.lufs.target = v.round()),
           ),
@@ -638,6 +748,10 @@ class _DynamicsPageState extends State<DynamicsPage> {
             value: state.active.lufs.maxGain.toDouble(),
             min: 0,
             max: 120,
+            decimals: 1,
+            unit: 'dB',
+            toDisplay: (raw) => raw / 10.0,
+            fromDisplay: (disp) => disp * 10.0,
             valueFormatter: (v) => '${(v / 10.0).toStringAsFixed(1)} dB',
             onChanged: (v) => state.update((s) => s.lufs.maxGain = v.round()),
           ),
@@ -647,6 +761,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
             min: 0,
             max: 2,
             divisions: 2,
+            editable: false,
             valueFormatter: (v) => [
               l.speedSlow,
               l.speedMedium,
@@ -660,69 +775,173 @@ class _DynamicsPageState extends State<DynamicsPage> {
   }
 
   Widget _buildDdc(BuildContext context, ViperState state, S l) {
+    final hasFile = state.active.ddc.device.isNotEmpty;
     return EffectCard(
       title: l.viperDdc,
+      subtitle: hasFile ? state.active.ddc.device : 'Headphone phase & frequency correction',
       masterEnabled: state.masterEnabled,
       enabled: state.active.ddc.enabled,
       onToggle: (v) => state.setDdcEnabled(v),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: 8),
           Row(
             children: [
               SizedBox(
-                width: 100,
+                width: 104,
                 child: Text(
                   l.file,
                   style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
                 ),
               ),
               Expanded(
-                child: ComboBox<String>(
-                  value: state.ddcFiles.contains(state.active.ddc.device)
-                      ? state.active.ddc.device
-                      : '',
-                  items: [
-                    ComboBoxItem<String>(value: '', child: Text(l.none)),
-                    ...state.ddcFiles.map(
-                      (name) =>
-                          ComboBoxItem<String>(value: name, child: Text(name)),
-                    ),
-                  ],
-                  onChanged: (name) {
-                    if (name == null) return;
-                    if (name.isEmpty) {
-                      state.update((s) => s.ddc.device = '');
-                      state.setDdcEnabled(false);
-                    } else {
-                      state.loadDdcByName(name);
-                    }
-                  },
-                  isExpanded: true,
+                child: SearchableFileSelector(
+                  title: l.viperDdc,
+                  selectedItem: state.active.ddc.device,
+                  items: state.ddcFiles,
+                  emptyLabel: l.none,
+                  isLoading: state.isLoadingFileLists,
+                  onSelected: (name) => state.setDdcDevice(name),
+                  onSelectBuiltInDdc: (entry) => state.applyBuiltInDdc(entry),
+                  onOpenFolder: state.fileManager.isInMemory
+                      ? null
+                      : () => FolderLauncher.openDirectory(
+                            state.fileManager.directoryPath(ProfileFileType.ddc),
+                          ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          if (state.active.ddc.enabled && !hasFile)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                'Select a .vdc profile or pick one from the built-in Headphone DB to apply correction.',
+                style: TextStyle(fontSize: 11, color: AppColors.warning),
+              ),
+            ),
+          if (state.lastBulkError != null &&
+              state.lastBulkErrorType == ProfileFileType.ddc &&
+              !(hasFile && !state.fileManager.isInMemory))
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                state.lastBulkError!,
+                style: TextStyle(fontSize: 11, color: AppColors.danger),
+              ),
+            ),
+          if (hasFile && !state.fileManager.isInMemory)
+            DdcInlineAnalysisPanel(
+              filePath: state.fileManager.filePath(
+                state.active.ddc.device,
+                ProfileFileType.ddc,
+              ),
+              activeSampleRate: state.apoSampleRate > 0 ? state.apoSampleRate : 48000,
+              errorMessage: (state.lastBulkError != null &&
+                      state.lastBulkErrorType == ProfileFileType.ddc)
+                  ? state.lastBulkError
+                  : null,
+            ),
+          const SizedBox(height: 10),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
             children: [
+              Button(
+                key: const ValueKey('ddc_card_open_folder_btn'),
+                onPressed: state.fileManager.isInMemory
+                    ? null
+                    : () => FolderLauncher.openDirectory(
+                          state.fileManager.directoryPath(ProfileFileType.ddc),
+                        ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(FluentIcons.folder_open, size: 12),
+                    SizedBox(width: 6),
+                    Text('Folder'),
+                  ],
+                ),
+              ),
+              Button(
+                onPressed: () {
+                  if (widget.onOpenDdcToolbox != null) {
+                    widget.onOpenDdcToolbox!();
+                    return;
+                  }
+                  final initialPath = hasFile
+                      ? state.fileManager.filePath(
+                          state.active.ddc.device,
+                          ProfileFileType.ddc,
+                        )
+                      : null;
+                  Navigator.of(context).push(
+                    FluentPageRoute(
+                      builder: (_) => ScaffoldPage(
+                        header: PageHeader(
+                          title: const Text('DDCToolbox Studio'),
+                          leading: Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: IconButton(
+                              icon: const Icon(FluentIcons.back, size: 14),
+                              onPressed: () => Navigator.of(context).pop(),
+                            ),
+                          ),
+                        ),
+                        content: DdcToolboxScreen(initialVdcPath: initialPath),
+                      ),
+                    ),
+                  );
+                },
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(FluentIcons.equalizer, size: 12),
+                    SizedBox(width: 6),
+                    Text('DDCToolbox'),
+                  ],
+                ),
+              ),
               FilledButton(
                 onPressed: () async {
-                  final result = await FilePicker.pickFiles(
-                    dialogTitle: l.importDdcProfile,
-                    type: FileType.custom,
-                    allowedExtensions: ['vdc'],
-                  );
-                  if (result != null && result.files.single.path != null) {
-                    state.importDdc(result.files.single.path!);
+                  try {
+                    final result = await FilePicker.pickFiles(
+                      dialogTitle: l.importDdcProfile,
+                      type: FileType.custom,
+                      allowedExtensions: ['vdc'],
+                      allowMultiple: true,
+                    );
+                    if (result != null) {
+                      final paths = result.files
+                          .map((f) => f.path)
+                          .whereType<String>()
+                          .toList();
+                      if (paths.isNotEmpty) {
+                        state.importDdcFiles(paths);
+                      }
+                    }
+                  } catch (e) {
+                    if (!context.mounted) return;
+                    displayInfoBar(
+                      context,
+                      builder: (_, close) => InfoBar(
+                        title: const Text('DDC import failed'),
+                        content: Text('$e'),
+                        severity: InfoBarSeverity.error,
+                        action: IconButton(
+                          icon: const Icon(FluentIcons.clear),
+                          onPressed: close,
+                        ),
+                      ),
+                    );
                   }
                 },
                 child: Text(l.importBtn),
               ),
-              const SizedBox(width: 8),
               Button(
-                onPressed: state.active.ddc.device.isEmpty
+                onPressed: !hasFile
                     ? null
                     : () => state.deleteDdc(state.active.ddc.device),
                 child: Text(l.delete),
@@ -735,46 +954,47 @@ class _DynamicsPageState extends State<DynamicsPage> {
   }
 
   Widget _buildConvolver(BuildContext context, ViperState state, S l) {
+    final hasKernel = state.active.convolver.kernel.isNotEmpty;
+    final meta = state.convolverMeta;
+    final String? metaSummary = (hasKernel && meta != null)
+        ? '${meta.channels == 4 ? "4ch True Stereo" : meta.channels == 2 ? "2ch Stereo" : "1ch Mono"}  •  ${meta.sampleRate} Hz  •  ${meta.durationMs.toStringAsFixed(1)} ms${meta.resampled ? " (Resampled)" : ""}'
+        : null;
+
     return EffectCard(
       title: l.convolver,
+      subtitle: metaSummary ??
+          (hasKernel ? state.active.convolver.kernel : 'Impulse Response FFT Convolution'),
       masterEnabled: state.masterEnabled,
       enabled: state.active.convolver.enabled,
       onToggle: (v) => state.setConvolverEnabled(v),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: 8),
           Row(
             children: [
               SizedBox(
-                width: 100,
+                width: 104,
                 child: Text(
                   l.file,
                   style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
                 ),
               ),
               Expanded(
-                child: ComboBox<String>(
-                  value:
-                      state.kernelFiles.contains(state.active.convolver.kernel)
-                      ? state.active.convolver.kernel
-                      : '',
-                  items: [
-                    ComboBoxItem<String>(value: '', child: Text(l.none)),
-                    ...state.kernelFiles.map(
-                      (name) =>
-                          ComboBoxItem<String>(value: name, child: Text(name)),
-                    ),
-                  ],
-                  onChanged: (name) {
-                    if (name == null) return;
-                    if (name.isEmpty) {
-                      state.update((s) => s.convolver.kernel = '');
-                      state.setConvolverEnabled(false);
-                    } else {
-                      state.loadKernelByName(name);
-                    }
-                  },
-                  isExpanded: true,
+                child: SearchableFileSelector(
+                  title: l.convolver,
+                  selectedItem: state.active.convolver.kernel,
+                  items: state.kernelFiles,
+                  emptyLabel: l.none,
+                  isLoading: state.isLoadingFileLists,
+                  onSelected: (name) => state.setConvolverKernel(name),
+                  onOpenFolder: state.fileManager.isInMemory
+                      ? null
+                      : () => FolderLauncher.openDirectory(
+                            state.fileManager.directoryPath(
+                              ProfileFileType.kernel,
+                            ),
+                          ),
                 ),
               ),
             ],
@@ -790,25 +1010,184 @@ class _DynamicsPageState extends State<DynamicsPage> {
             onChanged: (v) =>
                 state.update((s) => s.convolver.crossChannel = v.round()),
           ),
+          LabeledSlider(
+            label: 'Output Gain',
+            value: state.active.convolver.gainDb.clamp(-24.0, 12.0),
+            min: -24.0,
+            max: 12.0,
+            divisions: 360,
+            decimals: 1,
+            unit: 'dB',
+            valueFormatter: (v) =>
+                '${v >= 0 ? "+" : ""}${v.toStringAsFixed(1)} dB',
+            onChanged: (v) => state.setConvolverGainDb(v),
+          ),
+          const SizedBox(height: 4),
           Row(
-            mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              SizedBox(
+                width: 104,
+                child: Text(
+                  'IR Optimize',
+                  style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+                ),
+              ),
+              Expanded(
+                child: ComboBox<int>(
+                  value: state.active.convolver.irOptMode.clamp(0, 2),
+                  isExpanded: true,
+                  items: const [
+                    ComboBoxItem<int>(
+                      value: 0,
+                      child: Text('Original (Bit-Exact)'),
+                    ),
+                    ComboBoxItem<int>(
+                      value: 1,
+                      child: Text('Auto-Trim Leading/Trailing Silence'),
+                    ),
+                    ComboBoxItem<int>(
+                      value: 2,
+                      child: Text('Auto-Trim + Energy Normalize (JDSP)'),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) state.setConvolverIrOptMode(v);
+                  },
+                ),
+              ),
+            ],
+          ),
+          if (state.active.convolver.enabled && !hasKernel)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                'Select a .wav or .irs impulse response file to activate convolution.',
+                style: TextStyle(fontSize: 11, color: AppColors.warning),
+              ),
+            ),
+          if (state.lastBulkError != null &&
+              state.lastBulkErrorType == ProfileFileType.kernel &&
+              !(hasKernel && !state.fileManager.isInMemory))
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                state.lastBulkError!,
+                style: TextStyle(fontSize: 11, color: AppColors.danger),
+              ),
+            ),
+          if (hasKernel && !state.fileManager.isInMemory)
+            ConvolverInlineAnalysisPanel(
+              filePath: state.fileManager.filePath(
+                state.active.convolver.kernel,
+                ProfileFileType.kernel,
+              ),
+              fallbackSampleRate: state.apoSampleRate > 0 ? state.apoSampleRate : 48000,
+              errorMessage: (state.lastBulkError != null &&
+                      state.lastBulkErrorType == ProfileFileType.kernel)
+                  ? state.lastBulkError
+                  : null,
+            ),
+          const SizedBox(height: 8),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              Button(
+                key: const ValueKey('convolver_card_open_folder_btn'),
+                onPressed: state.fileManager.isInMemory
+                    ? null
+                    : () => FolderLauncher.openDirectory(
+                          state.fileManager.directoryPath(
+                            ProfileFileType.kernel,
+                          ),
+                        ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(FluentIcons.folder_open, size: 12),
+                    SizedBox(width: 6),
+                    Text('Folder'),
+                  ],
+                ),
+              ),
+              Button(
+                onPressed: () {
+                  if (widget.onOpenConvolverStudio != null) {
+                    widget.onOpenConvolverStudio!();
+                    return;
+                  }
+                  final initialPath = hasKernel
+                      ? state.fileManager.filePath(
+                          state.active.convolver.kernel,
+                          ProfileFileType.kernel,
+                        )
+                      : null;
+                  Navigator.of(context).push(
+                    FluentPageRoute(
+                      builder: (_) => ScaffoldPage(
+                        header: PageHeader(
+                          title: const Text('Convolver IR Studio'),
+                          leading: Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: IconButton(
+                              icon: const Icon(FluentIcons.back, size: 14),
+                              onPressed: () => Navigator.of(context).pop(),
+                            ),
+                          ),
+                        ),
+                        content: ConvolverStudioScreen(initialIrPath: initialPath),
+                      ),
+                    ),
+                  );
+                },
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(FluentIcons.music_note, size: 12),
+                    SizedBox(width: 6),
+                    Text('IR Studio'),
+                  ],
+                ),
+              ),
               FilledButton(
                 onPressed: () async {
-                  final result = await FilePicker.pickFiles(
-                    dialogTitle: l.importConvolverKernel,
-                    type: FileType.custom,
-                    allowedExtensions: ['wav', 'irs'],
-                  );
-                  if (result != null && result.files.single.path != null) {
-                    state.importKernel(result.files.single.path!);
+                  try {
+                    final result = await FilePicker.pickFiles(
+                      dialogTitle: l.importConvolverKernel,
+                      type: FileType.custom,
+                      allowedExtensions: ['wav', 'irs'],
+                      allowMultiple: true,
+                    );
+                    if (result != null) {
+                      final paths = result.files
+                          .map((f) => f.path)
+                          .whereType<String>()
+                          .toList();
+                      if (paths.isNotEmpty) {
+                        state.importKernelFiles(paths);
+                      }
+                    }
+                  } catch (e) {
+                    if (!context.mounted) return;
+                    displayInfoBar(
+                      context,
+                      builder: (_, close) => InfoBar(
+                        title: const Text('Convolver import failed'),
+                        content: Text('$e'),
+                        severity: InfoBarSeverity.error,
+                        action: IconButton(
+                          icon: const Icon(FluentIcons.clear),
+                          onPressed: close,
+                        ),
+                      ),
+                    );
                   }
                 },
                 child: Text(l.importBtn),
               ),
-              const SizedBox(width: 8),
               Button(
-                onPressed: state.active.convolver.kernel.isEmpty
+                onPressed: !hasKernel
                     ? null
                     : () => state.deleteKernel(state.active.convolver.kernel),
                 child: Text(l.delete),
@@ -821,46 +1200,15 @@ class _DynamicsPageState extends State<DynamicsPage> {
   }
 
   Widget _buildSpeakerOptimization(ViperState state, S l) {
-    final active =
-        state.active.speakerCorrection.enabled && state.masterEnabled;
-    return AnimatedOpacity(
-      opacity: state.masterEnabled ? 1.0 : 0.5,
-      duration: const Duration(milliseconds: 200),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: AppColors.cardBackground,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: active
-                ? AppColors.accent.withValues(alpha: 0.3)
-                : AppColors.cardBorder,
-          ),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                l.speakerOptimization,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: active
-                      ? AppColors.enabledText
-                      : AppColors.disabledText,
-                ),
-              ),
-            ),
-            ToggleSwitch(
-              checked: state.active.speakerCorrection.enabled,
-              onChanged: state.masterEnabled
-                  ? (v) => state.update((s) => s.speakerCorrection.enabled = v)
-                  : null,
-            ),
-          ],
-        ),
-      ),
+    return EffectCard(
+      title: l.speakerOptimization,
+      subtitle:
+          'Fixed acoustic voicing curve for compact speakers (applies in both HP and SPK profiles)',
+      toggleKey: const ValueKey('effect_card_toggle_speaker_optimization'),
+      masterEnabled: state.masterEnabled,
+      enabled: state.active.speakerCorrection.enabled,
+      collapsible: false,
+      onToggle: (v) => state.update((s) => s.speakerCorrection.enabled = v),
     );
   }
 
@@ -868,6 +1216,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
     _dsPresetNameController.clear();
     showDialog(
       context: context,
+      barrierDismissible: true,
       builder: (ctx) {
         return ContentDialog(
           constraints: const BoxConstraints(maxWidth: 300, maxHeight: 200),
@@ -907,12 +1256,12 @@ class _DynamicsPageState extends State<DynamicsPage> {
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          const SizedBox(width: 100),
+          const SizedBox(width: 104),
           Checkbox(checked: value, onChanged: (v) => onChanged(v ?? false)),
           const SizedBox(width: 8),
           Text(
             label,
-            style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+            style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
           ),
         ],
       ),

@@ -1,0 +1,36 @@
+desc: Double-Precision Cascaded IIR SOS Mastering Contour (48 kHz, EEL_VM e914b46)
+author: ViPER4Windows (EEL_VM e914b46)
+tags: filter iir sos mastering contour
+
+wetMix:100<0,100,1>Wet Mix (%)
+outputGainDb:-2.5<-12,6,0.1>Output Trim (dB)
+
+@init
+// 3-stage 64-bit double-precision SOS @ 48 kHz:
+// Stage 1: 28 Hz Butterworth HPF (sub-sonic rumble filter)
+// Stage 2: 105 Hz +2.5 dB Low-Shelf (warmth)
+// Stage 3: 10 kHz +1.8 dB High-Shelf (air)
+sosAddr = 0;
+sosLen = importBinaryDoubleFromStr("
+0.99741167378375939,-1.9948233475675188,0.99741167378375939,1,-1.9948166481237188,0.99483004701131839
+1.001400792246006,-1.9818853137105892,0.98070071452259389,1,-1.9819123492784443,0.98207447120074476
+1.1269845648377832,-0.41288247296390462,0.2202129990277148,1,-0.24816583696228842,0.18248092786388187
+", sosAddr);
+
+stages = (sosLen / 2) / 6;
+filtL = sosAddr + sosLen;
+szL = IIRSOSInit(filtL, 6, stages);
+filtR = filtL + szL;
+szR = IIRSOSInit(filtR, 6, stages);
+
+wet = wetMix * 0.01;
+dry = 1.0 - wet;
+outGain = pow(10, outputGainDb / 20);
+
+@sample
+inL = spl0;
+inR = spl1;
+outL = IIRSOSProcess(filtL, inL, sosAddr);
+outR = IIRSOSProcess(filtR, inR, sosAddr);
+spl0 = (dry * inL + wet * outL) * outGain;
+spl1 = (dry * inR + wet * outR) * outGain;

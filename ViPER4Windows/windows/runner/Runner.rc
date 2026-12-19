@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.viper4windows" "\0"
-            VALUE "FileDescription", "viper4windows" "\0"
+            VALUE "CompanyName", "ViPER4Windows Project" "\0"
+            VALUE "FileDescription", "ViPER4Windows Pro Audio DSP Workstation" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "viper4windows" "\0"
-            VALUE "LegalCopyright", "Copyright (C) ViPER520. All rights reserved." "\0"
-            VALUE "OriginalFilename", "viper4windows.exe" "\0"
-            VALUE "ProductName", "viper4windows" "\0"
+            VALUE "InternalName", "ViPER4Windows" "\0"
+            VALUE "LegalCopyright", "Copyright (C) ViPER4Windows Contributors" "\0"
+            VALUE "OriginalFilename", "ViPER4Windows.exe" "\0"
+            VALUE "ProductName", "ViPER4Windows" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

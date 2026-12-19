@@ -1,0 +1,36 @@
+desc: State Variable Filter (2nd-Order SVF, EEL_VM e914b46)
+author: ViPER4Windows (EEL_VM e914b46)
+tags: filter svf resonant peak
+
+cutoff:1000<20,18000,1>Cutoff Frequency (Hz)
+qFactor:0.707<0.1,12.0,0.01>Q / Resonance
+mode:0<0,6,1{Lowpass,Bandpass,Highpass,Unity Bandpass,Notch,Allpass,Peak EQ}>Filter Mode
+peakGainDb:0<-18,18,0.1>Peak EQ Gain (dB)
+wetMix:100<0,100,1>Wet Mix (%)
+
+@init
+svfL = 0;
+szL = SVFInit(svfL);
+svfR = svfL + szL;
+szR = SVFInit(svfR);
+
+SVFSetParam(svfL, srate, cutoff, qFactor);
+SVFSetParam(svfR, srate, cutoff, qFactor);
+
+peakLin = pow(10, peakGainDb / 20);
+wet = wetMix * 0.01;
+dry = 1.0 - wet;
+isPeak = (mode >= 6);
+
+@sample
+inL = spl0;
+inR = spl1;
+isPeak ? (
+    outL = SVFPeakProcess(svfL, inL, peakLin);
+    outR = SVFPeakProcess(svfR, inR, peakLin);
+) : (
+    outL = SVFProcess(svfL, inL, mode);
+    outR = SVFProcess(svfR, inR, mode);
+);
+spl0 = dry * inL + wet * outL;
+spl1 = dry * inR + wet * outR;

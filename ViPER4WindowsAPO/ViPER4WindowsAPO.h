@@ -29,6 +29,7 @@ DEFINE_GUID(
 );
 
 class ViPER;
+struct LiveprogCompileReport;
 
 class __declspec(uuid("B5A2C3D4-E6F7-4A8B-9C0D-1E2F3A4B5C6D")) CViPER4WindowsMFX
     : public CComObjectRootEx<CComMultiThreadModel>,
@@ -41,11 +42,20 @@ public:
 
     DECLARE_POLY_AGGREGATABLE(CViPER4WindowsMFX)
 
+    static HRESULT WINAPI ChildQueryInterface(void *pv, REFIID riid, LPVOID *ppv, DWORD_PTR dw) {
+        CViPER4WindowsMFX *pThis = static_cast<CViPER4WindowsMFX *>(pv);
+        if (pThis->mChildAPO) {
+            return pThis->mChildAPO->QueryInterface(riid, ppv);
+        }
+        return E_NOINTERFACE;
+    }
+
     BEGIN_COM_MAP(CViPER4WindowsMFX)
     COM_INTERFACE_ENTRY(IAudioSystemEffects)
     COM_INTERFACE_ENTRY(IAudioProcessingObjectRT)
     COM_INTERFACE_ENTRY(IAudioProcessingObject)
     COM_INTERFACE_ENTRY(IAudioProcessingObjectConfiguration)
+    COM_INTERFACE_ENTRY_FUNC_BLIND(0, ChildQueryInterface)
     END_COM_MAP()
 
     DECLARE_PROTECT_FINAL_CONSTRUCT()
@@ -54,6 +64,7 @@ public:
     HRESULT FinalConstruct();
 
     // IAudioProcessingObject
+    STDMETHOD(Reset)();
     STDMETHOD(GetLatency)(HNSTIME *pTime);
     STDMETHOD(Initialize)(UINT32 cbDataSize, BYTE *pbyData);
     STDMETHOD(IsInputFormatSupported)(
@@ -82,10 +93,13 @@ public:
     static const CRegAPOProperties<1> RegProperties;
 
 private:
+    void EnsureEngineInitialized();
     void TryOpenSharedMemory();
     void CloseSharedMemory();
     void ApplyParamsToEngine(const ViPERSharedParams &params);
-    void ProcessBulkData();
+    void CheckBulkSlots();
+    void ProcessBulkSlot(uint32_t slotIndex, uint32_t slotOffset, uint32_t slotCapacity);
+    void PublishLiveprogConsole(const LiveprogCompileReport &report);
     void CheckAndApplyParams();
 
     static unsigned long __stdcall ParamWatchThread(void *parameter);
@@ -102,11 +116,21 @@ private:
     std::atomic<uint32_t> mLastSequence{0};
     std::atomic<bool> mMasterEnabled{true};
     ULONGLONG mLastShmAttempt = 0;
+    bool mLoggedShmWaiting = false;
 
+    ViPERSharedParams mLastApplied{};
+    bool mHaveLastApplied = false;
+
+    // Persistent 4-slot 8 MB BulkData v2 mapping (read-only by APO)
     HANDLE mBulkMapFile = nullptr;
-    void *mBulkData = nullptr;
+    const uint8_t *mBulkData = nullptr;
     HANDLE mBulkEvent = nullptr;
-    HANDLE mBulkAckEvent = nullptr;
+    std::atomic<uint32_t> mLastBulkSlotSeq[VIPER_BULK_SLOT_COUNT]{};
+
+    // Liveprog EEL2 Console & Diagnostics SHM (written by APO, read by GUI IDE)
+    HANDLE mConsoleMapFile = nullptr;
+    ViPERLiveprogConsole *mLiveprogConsole = nullptr;
+    uint32_t mCompileSeqCounter = 0;
 
     HANDLE mParamEvent = nullptr;
     HANDLE mShutdownEvent = nullptr;
@@ -114,7 +138,10 @@ private:
 
     UINT32 mChannelCount = 2;
     UINT32 mSampleRate = 48000;
+    std::atomic<uint32_t> mActiveSampleRate{48000};
+    bool mLockedOnce = false;
     UINT32 mMaxFrames = 0;
+    uint32_t mProcessCount = 0;
 
     IAudioProcessingObject *mChildAPO = nullptr;
     IAudioProcessingObjectRT *mChildRT = nullptr;

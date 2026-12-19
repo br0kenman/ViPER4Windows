@@ -1,5 +1,11 @@
 include: package:flutter_lints/flutter.yaml
 
+analyzer:
+  exclude:
+    - "test_*.dart"
+    - build/**
+    - windows/**
+
 linter:
   rules:
     prefer_const_constructors: false

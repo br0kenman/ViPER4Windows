@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/widgets/visualizer_prefs.dart';
 
 class SharedParamsLayout {
   SharedParamsLayout._();
@@ -45,127 +46,178 @@ class SharedParamsLayout {
   static const spectrumExtensionBark = 120;
   static const spectrumExtensionExciter = 124;
 
-  static const equalizerEnabled = 128;
-  static const equalizerBandCount = 132;
-  static const equalizerBands = 136;
+  static const peqEnabled = 128;
+  static const peqBandCount = 132;
+  static const peqFreqs = 136;
+  static const peqQs = 176;
+  static const peqGains = 216;
+  static const peqTypes = 256;
 
-  static const convolutionEnabled = 260;
-  static const convolutionCrossChannel = 264;
+  static const convolutionEnabled = 296;
+  static const convolutionCrossChannel = 300;
 
-  static const fieldSurroundEnabled = 268;
-  static const fieldSurroundWidening = 272;
-  static const fieldSurroundMidImage = 276;
-  static const fieldSurroundDepth = 280;
+  static const fieldSurroundEnabled = 304;
+  static const fieldSurroundWidening = 308;
+  static const fieldSurroundMidImage = 312;
+  static const fieldSurroundDepth = 316;
 
-  static const diffSurroundEnabled = 284;
-  static const diffSurroundDelay = 288;
-  static const diffSurroundReverse = 292;
-  static const diffSurroundWetDryMix = 296;
-  static const diffSurroundLpCutoff = 300;
+  static const diffSurroundEnabled = 320;
+  static const diffSurroundDelay = 324;
+  static const diffSurroundReverse = 328;
+  static const diffSurroundWetDryMix = 332;
+  static const diffSurroundLpCutoff = 336;
 
-  static const vheEnabled = 304;
-  static const vheQuality = 308;
+  static const vheEnabled = 340;
+  static const vheQuality = 344;
 
-  static const reverberationEnabled = 312;
-  static const reverberationRoomSize = 316;
-  static const reverberationRoomWidth = 320;
-  static const reverberationRoomDampening = 324;
-  static const reverberationWetSignal = 328;
-  static const reverberationDrySignal = 332;
+  static const reverberationEnabled = 348;
+  static const reverberationRoomSize = 352;
+  static const reverberationRoomWidth = 356;
+  static const reverberationRoomDampening = 360;
+  static const reverberationWetSignal = 364;
+  static const reverberationDrySignal = 368;
 
-  static const dynamicSystemEnabled = 336;
-  static const dynamicSystemXLow = 340;
-  static const dynamicSystemXHigh = 344;
-  static const dynamicSystemYLow = 348;
-  static const dynamicSystemYHigh = 352;
-  static const dynamicSystemSideGainLow = 356;
-  static const dynamicSystemSideGainHigh = 360;
-  static const dynamicSystemStrength = 364;
+  static const dynamicSystemEnabled = 372;
+  static const dynamicSystemXLow = 376;
+  static const dynamicSystemXHigh = 380;
+  static const dynamicSystemYLow = 384;
+  static const dynamicSystemYHigh = 388;
+  static const dynamicSystemSideGainLow = 392;
+  static const dynamicSystemSideGainHigh = 396;
+  static const dynamicSystemStrength = 400;
 
-  static const tubeSimulatorEnabled = 368;
+  static const tubeSimulatorEnabled = 404;
 
-  static const viperBassEnabled = 372;
-  static const viperBassMode = 376;
-  static const viperBassFrequency = 380;
-  static const viperBassGain = 384;
-  static const viperBassAntiPop = 388;
+  static const viperBassEnabled = 408;
+  static const viperBassMode = 412;
+  static const viperBassFrequency = 416;
+  static const viperBassGain = 420;
+  static const viperBassAntiPop = 424;
 
-  static const viperBassMonoEnabled = 392;
-  static const viperBassMonoMode = 396;
-  static const viperBassMonoFrequency = 400;
-  static const viperBassMonoGain = 404;
-  static const viperBassMonoAntiPop = 408;
+  static const viperBassMonoEnabled = 428;
+  static const viperBassMonoMode = 432;
+  static const viperBassMonoFrequency = 436;
+  static const viperBassMonoGain = 440;
+  static const viperBassMonoAntiPop = 444;
 
-  static const viperClarityEnabled = 412;
-  static const viperClarityMode = 416;
-  static const viperClarityGain = 420;
+  static const viperClarityEnabled = 448;
+  static const viperClarityMode = 452;
+  static const viperClarityGain = 456;
 
-  static const cureEnabled = 424;
-  static const cureCrossfeedStrength = 428;
+  static const cureEnabled = 460;
+  static const cureCrossfeedStrength = 464;
 
-  static const analogXEnabled = 432;
-  static const analogXMode = 436;
+  static const analogXEnabled = 468;
+  static const analogXMode = 472;
 
-  static const speakerCorrectionEnabled = 440;
+  static const speakerCorrectionEnabled = 476;
 
-  static const mbcEnabled = 444;
-  static const mbcBandCount = 448;
-  static const mbcThresholds = 452;
-  static const mbcRatios = 472;
-  static const mbcKnees = 492;
-  static const mbcAutoKnees = 512;
-  static const mbcGains = 532;
-  static const mbcAutoGains = 552;
-  static const mbcAttacks = 572;
-  static const mbcAutoAttacks = 592;
-  static const mbcReleases = 612;
-  static const mbcAutoReleases = 632;
-  static const mbcKneeMultis = 652;
-  static const mbcMaxAttacks = 672;
-  static const mbcMaxReleases = 692;
-  static const mbcCrests = 712;
-  static const mbcAdapts = 732;
-  static const mbcNoClips = 752;
-  static const mbcBandEnables = 772;
-  static const mbcCrossovers = 792;
+  static const mbcEnabled = 480;
+  static const mbcBandCount = 484;
+  static const mbcThresholds = 488;
+  static const mbcRatios = 508;
+  static const mbcKnees = 528;
+  static const mbcAutoKnees = 548;
+  static const mbcGains = 568;
+  static const mbcAutoGains = 588;
+  static const mbcAttacks = 608;
+  static const mbcAutoAttacks = 628;
+  static const mbcReleases = 648;
+  static const mbcAutoReleases = 668;
+  static const mbcKneeMultis = 688;
+  static const mbcMaxAttacks = 708;
+  static const mbcMaxReleases = 728;
+  static const mbcCrests = 748;
+  static const mbcAdapts = 768;
+  static const mbcNoClips = 788;
+  static const mbcBandEnables = 808;
+  static const mbcCrossovers = 828;
 
-  static const dynEqEnabled = 808;
-  static const dynEqBandCount = 812;
-  static const dynEqFreqs = 816;
-  static const dynEqQs = 848;
-  static const dynEqGains = 880;
-  static const dynEqThresholds = 912;
-  static const dynEqAttacks = 944;
-  static const dynEqReleases = 976;
-  static const dynEqFilterTypes = 1008;
+  static const dynEqEnabled = 844;
+  static const dynEqBandCount = 848;
+  static const dynEqFreqs = 852;
+  static const dynEqQs = 884;
+  static const dynEqGains = 916;
+  static const dynEqThresholds = 948;
+  static const dynEqAttacks = 980;
+  static const dynEqReleases = 1012;
+  static const dynEqFilterTypes = 1044;
 
-  static const stereoImagerEnabled = 1040;
-  static const stereoImagerLowWidth = 1044;
-  static const stereoImagerMidWidth = 1048;
-  static const stereoImagerHighWidth = 1052;
-  static const stereoImagerLowCrossover = 1056;
-  static const stereoImagerHighCrossover = 1060;
+  static const stereoImagerEnabled = 1076;
+  static const stereoImagerLowWidth = 1080;
+  static const stereoImagerMidWidth = 1084;
+  static const stereoImagerHighWidth = 1088;
+  static const stereoImagerLowCrossover = 1092;
+  static const stereoImagerHighCrossover = 1096;
 
-  static const lufsEnabled = 1064;
-  static const lufsTarget = 1068;
-  static const lufsMaxGain = 1072;
-  static const lufsSpeed = 1076;
+  static const lufsEnabled = 1100;
+  static const lufsTarget = 1104;
+  static const lufsMaxGain = 1108;
+  static const lufsSpeed = 1112;
 
-  static const psychoBassEnabled = 1080;
-  static const psychoBassCutoff = 1084;
-  static const psychoBassIntensity = 1088;
-  static const psychoBassHarmonicOrder = 1092;
-  static const psychoBassOriginalLevel = 1096;
+  static const psychoBassEnabled = 1116;
+  static const psychoBassCutoff = 1120;
+  static const psychoBassIntensity = 1124;
+  static const psychoBassHarmonicOrder = 1128;
+  static const psychoBassOriginalLevel = 1132;
 
-  static const apoSampleRate = 1100;
-  static const apoProcessTimeMs = 1104;
-  static const apoVersionString = 1112;
+  static const arbEqEnabled = 1136;
+  static const liveprogEnabled = 1140;
+
+  static const apoSampleRate = 1144;
+  static const apoProcessTimeMs = 1148;
+  static const apoVersionString = 1156;
   static const apoVersionStringLen = 32;
-  static const apoArchString = 1144;
+  static const apoArchString = 1188;
   static const apoArchStringLen = 16;
 
-  static const uiWriteSize = 1100;
-  static const totalSize = 1160;
+  // BS2B crossfeed: appended after apoArchString; must match SharedParams.h.
+  static const bs2bEnabled = 1204;
+  static const bs2bFcut = 1208;
+  static const bs2bFeed = 1212;
+
+  // QuadricTube controls: appended after BS2B; must match SharedParams.h.
+  static const tubeSimulatorModel = 1216;
+  static const tubeSimulatorDrive = 1220;
+  static const tubeSimulatorMix = 1224;
+
+  // Convolver output gain (dB x 100, -2400..+1200): must match SharedParams.h.
+  static const convolverGainDb100 = 1228;
+
+  // Visualizer real-time PFFFT resolution (1024..65536): must match SharedParams.h.
+  static const spectrumFftSize = 1232;
+
+  // Studio Monitor Preview Mode (0..10): must match SharedParams.h.
+  static const monitorMode = 1236;
+
+  // --- Studio Pro Mastering Suite (Build 261223, [1240..1360)) ---
+  static const truePeakLimiterMode = 1240;
+  static const outputDitherMode = 1244;
+  static const peqChannelModes = 1248; // 10 * uint32 (40 bytes -> 1288)
+  static const loudnessMatchBypass = 1288;
+  static const dryBypassActive = 1292;
+  static const fletcherMunsonEnabled = 1296;
+  static const fletcherMunsonVolumePct = 1300;
+  static const fletcherMunsonStrength = 1304;
+  static const peqPhaseMode = 1308;
+  static const bassMonoEnabled = 1312;
+  static const bassMonoCutoffHz = 1316;
+  static const dspChainOrder = 1320; // 16 bytes (stages [0..7] + pad)
+  static const eqSoloBandIndex = 1336;
+  static const signalGenMode = 1340;
+  static const signalGenFreqHz = 1344;
+  static const signalGenLevelDb = 1348;
+  static const signalGenReplaceAudio = 1352;
+  // --- High-Grade Mastering EQ Suite (Build 261224, [1356..1392)) ---
+  static const peqProFlags = 1356; // bit0=proActive, bit1=autoGain, bit2=invert
+  static const peqBandEnabledMask = 1360; // 10-bit band enable mask
+  static const peqGainScalePct = 1364; // int32 -200..+200
+  static const peqBandSlopes = 1368; // 16 bytes (per-band slope [0..9])
+  static const reservedPro = 1384; // 8 bytes pad
+
+  static const uiWriteSize = 1144;
+  static const extWriteStart = 1204;
+  static const totalSize = 1392;
 }
 
 class SharedParamsSerializer {
@@ -175,6 +227,7 @@ class SharedParamsSerializer {
 
   static int _fetThresholdToRaw(int dB) => (dB / -60.0 * 100).round();
   static int _fetKneeToRaw(int dB) => (dB / 60.0 * 100).round();
+  static int _fetKneeMultiToRaw(int x100) => (x100 / 4.0).round().clamp(0, 100);
   static int _fetGainToRaw(int dB) => (dB / 60.0 * 100).round();
   static int _fetAttackMsToRaw(int ms) {
     final t = ms / 1000.0;
@@ -192,8 +245,8 @@ class SharedParamsSerializer {
 
   static int _bassFrequencyToRaw(int value) => value + 15;
   static int _fieldSurroundWideningToRaw(int value) => value * 100;
-  static int _fieldSurroundMidImageToRaw(int value) => value * 10 + 100;
-  static int _fieldSurroundDepthToRaw(int value) => value * 75 + 200;
+  static int _fieldSurroundMidImageToRaw(int value) => value * 20;
+  static int _fieldSurroundDepthToRaw(int value) => value * 75;
   static int _dynamicSystemStrengthToRaw(int value) => value * 20 + 100;
   static int _diffSurroundDelayToRaw(int ms) => ms * 100;
   static int _vseExciterToRaw(int value) => (value * 5.6).round();
@@ -208,7 +261,7 @@ class SharedParamsSerializer {
     _setU32(
       data,
       SharedParamsLayout.masterEnabled,
-      state.masterEnabled ? 1 : 0,
+      state.effectiveMasterEnabled ? 1 : 0,
     );
     _setU32(data, SharedParamsLayout.fxType, state.fxType);
 
@@ -261,7 +314,7 @@ class SharedParamsSerializer {
     _setI32(
       data,
       SharedParamsLayout.fetCompressorKneeMulti,
-      state.active.fet.kneeMulti,
+      _fetKneeMultiToRaw(state.active.fet.kneeMulti),
     );
     _setU32(
       data,
@@ -343,20 +396,32 @@ class SharedParamsSerializer {
 
     _setU32(
       data,
-      SharedParamsLayout.equalizerEnabled,
+      SharedParamsLayout.arbEqEnabled,
+      state.active.arbEq.enabled ? 1 : 0,
+    );
+
+    _setU32(
+      data,
+      SharedParamsLayout.liveprogEnabled,
+      state.active.liveprog.enabled ? 1 : 0,
+    );
+
+    _setU32(
+      data,
+      SharedParamsLayout.peqEnabled,
       state.active.eq.enabled ? 1 : 0,
     );
     _setU32(
       data,
-      SharedParamsLayout.equalizerBandCount,
-      state.active.eq.bandCount,
+      SharedParamsLayout.peqBandCount,
+      state.active.eq.peqBands.length,
     );
-    for (var i = 0; i < state.active.eq.bands.length && i < 31; i++) {
-      _setI32(
-        data,
-        SharedParamsLayout.equalizerBands + i * 4,
-        (state.active.eq.bands[i] * 100).round(),
-      );
+    for (var i = 0; i < state.active.eq.peqBands.length && i < 10; i++) {
+      final b = state.active.eq.peqBands[i];
+      _setF32(data, SharedParamsLayout.peqFreqs + i * 4, b.frequency);
+      _setF32(data, SharedParamsLayout.peqQs + i * 4, b.q);
+      _setF32(data, SharedParamsLayout.peqGains + i * 4, b.gain);
+      _setU32(data, SharedParamsLayout.peqTypes + i * 4, b.typeIndex);
     }
 
     _setU32(
@@ -445,7 +510,7 @@ class SharedParamsSerializer {
     _setI32(
       data,
       SharedParamsLayout.reverberationRoomDampening,
-      state.active.reverb.roomDampening,
+      state.active.reverb.roomDampening * 10,
     );
     _setI32(
       data,
@@ -591,6 +656,157 @@ class SharedParamsSerializer {
 
     _setU32(
       data,
+      SharedParamsLayout.bs2bEnabled,
+      state.active.bs2b.enabled ? 1 : 0,
+    );
+    _setU32(data, SharedParamsLayout.bs2bFcut, state.active.bs2b.fcut);
+    _setU32(data, SharedParamsLayout.bs2bFeed, state.active.bs2b.feed);
+
+    _setU32(
+      data,
+      SharedParamsLayout.tubeSimulatorModel,
+      state.active.tube.model,
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.tubeSimulatorDrive,
+      state.active.tube.drive,
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.tubeSimulatorMix,
+      state.active.tube.mix,
+    );
+
+    _setI32(
+      data,
+      SharedParamsLayout.convolverGainDb100,
+      (state.active.convolver.gainDb * 100.0).round().clamp(-2400, 1200),
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.spectrumFftSize,
+      VisualizerPrefs.instance.spectrumFftSize.clamp(1024, 65536),
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.monitorMode,
+      state.monitorMode.clamp(0, 10),
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.truePeakLimiterMode,
+      state.active.out.truePeakLimiter ? 1 : 0,
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.outputDitherMode,
+      state.active.out.ditherMode.clamp(0, 3),
+    );
+    for (int i = 0; i < 10; i++) {
+      final cm = i < state.active.eq.peqBands.length
+          ? state.active.eq.peqBands[i].channelMode.clamp(0, 4)
+          : 0;
+      _setU32(data, SharedParamsLayout.peqChannelModes + i * 4, cm);
+    }
+    _setU32(
+      data,
+      SharedParamsLayout.loudnessMatchBypass,
+      state.loudnessMatchBypass ? 1 : 0,
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.dryBypassActive,
+      state.tempBypass ? 1 : 0,
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.fletcherMunsonEnabled,
+      state.active.fletcherMunson.enabled ? 1 : 0,
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.fletcherMunsonVolumePct,
+      state.systemVolumePct.clamp(0, 100),
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.fletcherMunsonStrength,
+      state.active.fletcherMunson.strength.clamp(0, 100),
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.peqPhaseMode,
+      state.active.eq.phaseMode.clamp(0, 2),
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.bassMonoEnabled,
+      state.active.stereoImager.bassMonoEnabled ? 1 : 0,
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.bassMonoCutoffHz,
+      state.active.stereoImager.bassMonoCutoffHz.clamp(40, 300),
+    );
+    for (int i = 0; i < 8; i++) {
+      final stage = i < state.active.dspChainOrder.length
+          ? state.active.dspChainOrder[i].clamp(0, 7)
+          : i;
+      data.setUint8(SharedParamsLayout.dspChainOrder + i, stage);
+    }
+    _setI32(
+      data,
+      SharedParamsLayout.eqSoloBandIndex,
+      state.eqSoloBandIndex.clamp(-1, 9),
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.signalGenMode,
+      state.signalGenMode.clamp(0, 6),
+    );
+    _setF32(
+      data,
+      SharedParamsLayout.signalGenFreqHz,
+      state.signalGenFreqHz.clamp(20.0, 20000.0),
+    );
+    _setF32(
+      data,
+      SharedParamsLayout.signalGenLevelDb,
+      state.signalGenLevelDb.clamp(-48.0, -3.0),
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.signalGenReplaceAudio,
+      state.signalGenReplaceAudio ? 1 : 0,
+    );
+
+    // High-Grade Mastering EQ Suite (Build 261224)
+    int proFlags = 1; // bit 0 = proActive
+    if (state.active.eq.autoGain) proFlags |= 2;
+    if (state.active.eq.invertCurve) proFlags |= 4;
+    _setU32(data, SharedParamsLayout.peqProFlags, proFlags);
+
+    int enabledMask = 0;
+    for (int i = 0; i < 10; i++) {
+      final isOn = i < state.active.eq.peqBands.length
+          ? state.active.eq.peqBands[i].enabled
+          : true;
+      if (isOn) enabledMask |= (1 << i);
+      final slope = i < state.active.eq.peqBands.length
+          ? state.active.eq.peqBands[i].slope.clamp(0, 4)
+          : 0;
+      data.setUint8(SharedParamsLayout.peqBandSlopes + i, slope);
+    }
+    _setU32(data, SharedParamsLayout.peqBandEnabledMask, enabledMask);
+    _setI32(
+      data,
+      SharedParamsLayout.peqGainScalePct,
+      state.active.eq.gainScalePct.clamp(-200, 200),
+    );
+
+    _setU32(
+      data,
       SharedParamsLayout.mbcEnabled,
       state.active.mbc.enabled ? 100 : 0,
     );
@@ -649,7 +865,7 @@ class SharedParamsSerializer {
       _setI32(
         data,
         SharedParamsLayout.mbcKneeMultis + i * 4,
-        state.active.mbc.kneeMultis[i],
+        _fetKneeMultiToRaw(state.active.mbc.kneeMultis[i]),
       );
       _setI32(
         data,
@@ -804,6 +1020,17 @@ class SharedParamsSerializer {
       state.active.psychoBass.originalLevel,
     );
 
+    _setU32(
+      data,
+      SharedParamsLayout.arbEqEnabled,
+      state.active.arbEq.enabled ? 1 : 0,
+    );
+    _setU32(
+      data,
+      SharedParamsLayout.liveprogEnabled,
+      state.active.liveprog.enabled ? 1 : 0,
+    );
+
     return data;
   }
 
@@ -813,6 +1040,10 @@ class SharedParamsSerializer {
 
   static void _setI32(ByteData data, int offset, int value) {
     data.setInt32(offset, value, Endian.little);
+  }
+
+  static void _setF32(ByteData data, int offset, double value) {
+    data.setFloat32(offset, value, Endian.little);
   }
 
   static final _log = AppLogger('ViperState');
@@ -965,19 +1196,12 @@ class SharedParamsSerializer {
       i(SharedParamsLayout.spectrumExtensionExciter),
     );
     p(
-      'eqOn',
-      SharedParamsLayout.equalizerEnabled,
-      u(SharedParamsLayout.equalizerEnabled),
+      'peqOn',
+      SharedParamsLayout.peqEnabled,
+      u(SharedParamsLayout.peqEnabled),
     );
-    final bc = u(SharedParamsLayout.equalizerBandCount);
-    p('eqBC', SharedParamsLayout.equalizerBandCount, bc);
-    for (var j = 0; j < bc && j < 31; j++) {
-      p(
-        'eq[$j]',
-        SharedParamsLayout.equalizerBands + j * 4,
-        i(SharedParamsLayout.equalizerBands + j * 4),
-      );
-    }
+    final bc = u(SharedParamsLayout.peqBandCount);
+    p('peqBC', SharedParamsLayout.peqBandCount, bc);
     p(
       'convOn',
       SharedParamsLayout.convolutionEnabled,

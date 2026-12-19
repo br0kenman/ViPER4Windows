@@ -1,7 +1,11 @@
+# Build and binaries
+anti-slop
 build/
+Output/
 x64/
 Debug/
 Release/
+.vs/
 *.obj
 *.lib
 *.dll
@@ -15,7 +19,6 @@ Release/
 *.ncb
 *.sdf
 *.opensdf
-.vs/
 packages/
 bin/
 obj/
@@ -23,4 +26,42 @@ obj/
 *.pkg
 .DS_Store
 .vscode/
-app_localizations*.dart
+
+# Ignore flutter build stuff at the top level just in case
+ViPER4Windows/build/
+ViPER4Windows/.dart_tool/
+ViPER4Windows/.pub-cache/
+ViPER4Windows/.pub/
+
+# Ignore APO temp files
+ViPER4WindowsAPO/x64/
+ViPER4WindowsAPO/Debug/
+ViPER4WindowsAPO/Release/
+ViPER4WindowsAPO/.vs/
+ViPER4WindowsAPO/build/
+
+# Ignore archives, installer scratch, IDE/IntelliSense caches, and local AI notes
+*.zip
+*.tmp
+is-*.tmp
+*.ipch
+*.db
+flutter_*.log
+WORKSPACE
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+PROGRESS.md
+features.json
+.agents/
+.claude/
+.gemini/
+.cursor/
+.windsurf/
+.env
+.env.*
+docs/SESSION_STATE.md
+docs/TASKS.md
+docs/DECISIONS.md
+docs/IMPLEMENTATION_PLAN.md
+anti-slop/

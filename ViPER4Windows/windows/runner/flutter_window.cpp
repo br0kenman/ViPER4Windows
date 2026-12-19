@@ -3,12 +3,16 @@
 #include <optional>
 
 #include "apo_registry.h"
+#include "studio_native.h"
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject &project)
     : project_(project) {}
 
-FlutterWindow::~FlutterWindow() {}
+FlutterWindow::~FlutterWindow() {
+  destroying_ = true;
+  ShutdownStudioNativeChannels(GetHandle());
+}
 
 bool FlutterWindow::OnCreate()
 {
@@ -30,6 +34,7 @@ bool FlutterWindow::OnCreate()
   }
   RegisterPlugins(flutter_controller_->engine());
   RegisterApoRegistryChannel(flutter_controller_->engine()->messenger());
+  RegisterStudioNativeChannels(flutter_controller_->engine()->messenger(), GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]()
@@ -45,10 +50,13 @@ bool FlutterWindow::OnCreate()
 
 void FlutterWindow::OnDestroy()
 {
-  if (flutter_controller_)
-  {
-    flutter_controller_ = nullptr;
-  }
+  destroying_ = true;
+  ShutdownStudioNativeChannels(GetHandle());
+  // Detach pointer BEFORE destruction so re-entrant Win32 messages pumped
+  // while destroying the child FlutterView HWND see flutter_controller_ == null
+  // instead of dereferencing a half-destroyed FlutterWindowsEngine (READ 0x10).
+  auto controller = std::move(flutter_controller_);
+  controller.reset();
 
   Win32Window::OnDestroy();
 }
@@ -58,8 +66,36 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept
 {
+  if (message == WM_DESTROY || message == WM_NCDESTROY)
+  {
+    destroying_ = true;
+    if (message == WM_DESTROY)
+    {
+      ShutdownStudioNativeChannels(hwnd);
+    }
+    return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+  }
+
+  if (message == WM_ENDSESSION && wparam != FALSE)
+  {
+    destroying_ = true;
+    ShutdownStudioNativeChannels(hwnd);
+    return 0;
+  }
+
+  // Drain async native callbacks (dr_libs decode / WASAPI recorder stop)
+  // strictly on the Win32 UI thread.
+  if (message == (WM_APP + 0x43))
+  {
+    if (!destroying_)
+    {
+      DrainStudioNativeUiQueue();
+    }
+    return 0;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
-  if (flutter_controller_)
+  if (!destroying_ && flutter_controller_)
   {
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
@@ -73,8 +109,17 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   switch (message)
   {
   case WM_FONTCHANGE:
-    flutter_controller_->engine()->ReloadSystemFonts();
+    if (!destroying_ && flutter_controller_ && flutter_controller_->engine())
+    {
+      flutter_controller_->engine()->ReloadSystemFonts();
+    }
     break;
+  case WM_HOTKEY:
+    if (!destroying_)
+    {
+      HandleStudioHotkeyMessage(wparam);
+    }
+    return 0;
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);

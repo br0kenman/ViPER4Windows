@@ -1,12 +1,50 @@
 
-#include <chrono>
-#include <cstring>
-
-#include "include/ViPERParams.h"
-#include "viper/ViPER.h"
-
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "ViPER4WindowsAPO.h"
 #include "ViPERLog.h"
+
+#include <avrt.h>
+#include <chrono>
+#include <cstddef>
+#include <cstring>
+#include <immintrin.h>
+#include <sddl.h>
+#include <string>
+
+#include "include/ViPERParams.h"
+#include "include/log.h"
+#include "viper/ViPER.h"
+#include "viper/utils/LanczosResampler.h"
+
+namespace {
+
+uint32_t CalcBulkCrc32(const uint8_t *data, uint32_t length) {
+    static uint32_t table[256] = {};
+    static bool tableReady = false;
+    if (!tableReady) {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) {
+                c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+            table[i] = c;
+        }
+        tableReady = true;
+    }
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < length; ++i) {
+        crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
+    }
+    return ~crc;
+}
+
+void ApoDspLogSink(const char *level, const char *msg) {
+    ViPERLogLevel(level ? level : "INFO", "DSP", "%s", msg ? msg : "");
+}
+
+} // namespace
 
 #define VIPER_STRINGIFY2(x) #x
 #define VIPER_STRINGIFY(x) VIPER_STRINGIFY2(x)
@@ -54,11 +92,82 @@ CViPER4WindowsMFX::~CViPER4WindowsMFX() {
 }
 
 HRESULT CViPER4WindowsMFX::FinalConstruct() {
-    ViPERLog("[ViPER] FinalConstruct called (this=%p)\n", this);
+    ViPERSetDspLogSink(ApoDspLogSink);
+    // Defer ViPER engine creation, SHM connection, and ParamWatchThread until
+    // LockForProcess()! Windows spawns 5-6 short-lived probe APO instances just
+    // to query IsInputFormatSupported() and destroys them within 2ms — starting
+    // the engine/watcher here wasted CPU resampling IRs at default 48 kHz and
+    // clobbered mSharedParams->apoSampleRate (causing 192k <-> 48k ping-pong!).
+    ViPERLogLevel("INFO", "APO", "FinalConstruct called (this=%p, deferred until LockForProcess)", this);
+    return S_OK;
+}
+
+void CViPER4WindowsMFX::EnsureEngineInitialized() {
+    if (mEngine) return;
+
     mEngine = std::make_unique<ViPER>();
+
+    // Create/open LiveprogConsole SHM (APO -> GUI) so EEL2 stdout/errors/timing
+    // reach the EEL Scripting IDE reliably even across audiodg restarts.
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = FALSE;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorA(
+            "D:(A;OICI;GA;;;WD)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, nullptr
+        )) {
+        mConsoleMapFile = CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            &sa,
+            PAGE_READWRITE,
+            0,
+            sizeof(ViPERLiveprogConsole),
+            VIPER_LIVEPROG_CONSOLE_SHM_NAME
+        );
+        LocalFree(sa.lpSecurityDescriptor);
+    } else {
+        mConsoleMapFile = CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            nullptr,
+            PAGE_READWRITE,
+            0,
+            sizeof(ViPERLiveprogConsole),
+            VIPER_LIVEPROG_CONSOLE_SHM_NAME
+        );
+    }
+    if (mConsoleMapFile) {
+        mLiveprogConsole = static_cast<ViPERLiveprogConsole *>(MapViewOfFile(
+            mConsoleMapFile, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ViPERLiveprogConsole)
+        ));
+        if (mLiveprogConsole && mLiveprogConsole->magic != VIPER_LIVEPROG_CONSOLE_MAGIC) {
+            memset(mLiveprogConsole, 0, sizeof(ViPERLiveprogConsole));
+            mLiveprogConsole->magic = VIPER_LIVEPROG_CONSOLE_MAGIC;
+            mLiveprogConsole->version = 1;
+        }
+    }
+
     TryOpenSharedMemory();
-    StartParamWatch();
-    ViPERLog("[ViPER] FinalConstruct: engine=%p shm=%p\n", mEngine.get(), mSharedParams);
+    ViPERLogLevel(
+        "INFO",
+        "APO",
+        "Active APO engine ready (rate=%u engine=%p shm=%p bulk=%p console=%p)",
+        mSampleRate,
+        mEngine.get(),
+        mSharedParams,
+        mBulkData,
+        mLiveprogConsole
+    );
+}
+
+STDMETHODIMP CViPER4WindowsMFX::Reset() {
+    ViPERLogLevel("INFO", "APO", "IAudioProcessingObject::Reset called (this=%p)", this);
+    if (mChildAPO) {
+        mChildAPO->Reset();
+    }
+    if (mEngine) {
+        std::lock_guard<std::mutex> g(mEngineLock);
+        mEngine->resetAllEffects();
+        mHaveLastApplied = false;
+    }
     return S_OK;
 }
 
@@ -384,11 +493,30 @@ STDMETHODIMP CViPER4WindowsMFX::LockForProcess(
     }
     if (mChannelCount == 0) mChannelCount = 2;
     mMaxFrames = ppInputConnections[0]->u32MaxFrameCount;
+    mActiveSampleRate.store(mSampleRate, std::memory_order_release);
+    mLockedOnce = true;
+
+    // Lazily create ViPER engine, open SHM with true locked sample rate, and
+    // start ParamWatchThread only for real locked APO instances!
+    EnsureEngineInitialized();
 
     if (mEngine) {
+        // Serialize with the param-watch thread, which may be dispatching
+        // commands to the engine concurrently. Not the RT path, so blocking
+        // here is fine.
+        std::lock_guard<std::mutex> g(mEngineLock);
         mEngine->SetSamplingRate(mSampleRate);
         mEngine->resetAllEffects();
-        mProcessBuffer.resize(mMaxFrames * mChannelCount);
+        // resetAllEffects cleared engine state, so the diff-apply baseline no
+        // longer matches it: force BOTH a full param re-dispatch AND rate-dependent
+        // BulkData slot rebuild (ArbEq FIR & headless Convolver IR resampling)!
+        mHaveLastApplied = false;
+        mLastSequence.store(0, std::memory_order_release);
+        mLastBulkSlotSeq[VIPER_BULK_SLOT_ARB_EQ].store(0, std::memory_order_release);
+        mLastBulkSlotSeq[VIPER_BULK_SLOT_CONVOLVER].store(0, std::memory_order_release);
+        // The engine is stereo; mono endpoints are expanded to L/R pairs, so
+        // always reserve at least two channels worth of samples.
+        mProcessBuffer.resize(mMaxFrames * (mChannelCount >= 2 ? mChannelCount : 2u));
         ViPERLog(
             "[ViPER] Engine configured: rate=%u buffer=%zu\n",
             mSampleRate,
@@ -399,6 +527,11 @@ STDMETHODIMP CViPER4WindowsMFX::LockForProcess(
     if (mSharedParams) {
         mSharedParams->apoSampleRate = mSampleRate;
     }
+
+    // Start ParamWatchThread ONLY after mEngine is configured with the real
+    // locked sample rate so the very first BulkData poll loads Convolver/ArbEq/
+    // Liveprog directly at mSampleRate with zero 48k -> 192k race!
+    StartParamWatch();
 
     ViPERLog(
         "[ViPER] LockForProcess (this=%p): SUCCESS ch=%u rate=%u maxFrames=%u\n",
@@ -425,13 +558,22 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
     UINT32 u32NumOutputConnections,
     APO_CONNECTION_PROPERTY** ppOutputConnections)
 {
+    // Flush-to-zero / denormals-are-zero: reverb comb and biquad tails decay
+    // into denormals during silence, costing ~40-100x normal FLOP time in
+    // audiodg. MXCSR is per-thread, so set it on every callback (two cheap
+    // instructions).
+    _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+    _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+
     if (u32NumInputConnections == 0 || u32NumOutputConnections == 0
         || ppInputConnections == nullptr || ppOutputConnections == nullptr
         || ppInputConnections[0] == nullptr || ppOutputConnections[0] == nullptr) {
         return;
     }
 
-    static unsigned apoProcessCount = 0;
+    const uint32_t apoProcessCount = mProcessCount++;
+#ifdef _DEBUG
+    // ViPERLog does file I/O — never allowed on the RT thread in release.
     if (apoProcessCount < 10) {
         float *pIn = reinterpret_cast<float *>(ppInputConnections[0]->pBuffer);
         float *pOut = reinterpret_cast<float *>(ppOutputConnections[0]->pBuffer);
@@ -445,15 +587,17 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
             (ppInputConnections[0]->u32ValidFrameCount > 0 && pIn) ? pIn[0] : 0.0f
         );
     }
-    apoProcessCount++;
+#endif
 
-    if (mSharedParams && (apoProcessCount & 0x3F) == 0) {
+    if (mSharedParams && (apoProcessCount & 0x0F) == 0) {
         auto now = std::chrono::system_clock::now();
         auto ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch())
                 .count();
         mSharedParams->apoProcessTimeMs = static_cast<uint64_t>(ms);
-        mSharedParams->apoSampleRate = mSampleRate;
+        if (!mEngine || mEngine->IsCurrentStatsOwner()) {
+            mSharedParams->apoSampleRate = mSampleRate;
+        }
     }
 
     if (mChildRT) {
@@ -471,38 +615,115 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
             float *pInput = reinterpret_cast<float *>(ppInputConnections[0]->pBuffer);
             float *pOutput = reinterpret_cast<float *>(ppOutputConnections[0]->pBuffer);
             UINT32 frameCount = ppInputConnections[0]->u32ValidFrameCount;
-
-            if (ppInputConnections[0]->u32BufferFlags == BUFFER_SILENT) {
-                memset(pInput, 0, frameCount * mChannelCount * sizeof(float));
+            if (!pOutput) {
+                ppOutputConnections[0]->u32ValidFrameCount = 0;
+                break;
             }
 
-            if (!mChildRT && pOutput != pInput) {
+            if (ppInputConnections[0]->u32BufferFlags == BUFFER_SILENT) {
+                if (pInput) {
+                    memset(pInput, 0, frameCount * mChannelCount * sizeof(float));
+                }
+                if (pOutput != pInput) {
+                    memset(pOutput, 0, frameCount * mChannelCount * sizeof(float));
+                }
+            } else if (!mChildRT && pInput && pOutput != pInput) {
                 memcpy(pOutput, pInput, frameCount * mChannelCount * sizeof(float));
             }
 
             bool masterOn = mMasterEnabled.load(std::memory_order_relaxed);
             if (mEngine && frameCount > 0 && masterOn) {
-                UINT32 totalSamples = frameCount * mChannelCount;
-                if (mProcessBuffer.size() < totalSamples) {
-                    mProcessBuffer.resize(totalSamples);
+                // Never block the RT thread on mEngineLock: the param-watch
+                // thread can hold it for a long time (preset re-apply,
+                // convolver/EEL kernel builds). If the lock is busy, skip the
+                // engine for this block — pOutput already carries the dry
+                // signal, so this is a momentary bypass, not a glitch.
+                std::unique_lock<std::mutex> engineGuard(mEngineLock, std::try_to_lock);
+                if (!engineGuard.owns_lock()) {
+                    mEngine->RecordRtLockSkip();
+                } else {
+                    if (mChannelCount == 2) {
+                        UINT32 totalSamples = frameCount * mChannelCount;
+                        if (mProcessBuffer.size() < totalSamples) {
+                            mProcessBuffer.resize(totalSamples);
+                        }
+                        memcpy(
+                            mProcessBuffer.data(), pOutput, totalSamples * sizeof(float)
+                        );
+#ifdef _DEBUG
+                        float beforeSample = mProcessBuffer[0];
+#endif
+                        mEngine->process(mProcessBuffer, frameCount);
+#ifdef _DEBUG
+                        // ViPERLog does file I/O — never on the RT thread in release.
+                        float afterSample = mProcessBuffer[0];
+                        if (apoProcessCount < 15) {
+                            ViPERLog(
+                                "[ViPER] Engine: before=%.6f after=%.6f delta=%.6f scale=%.3f\n",
+                                beforeSample,
+                                afterSample,
+                                afterSample - beforeSample,
+                                (beforeSample != 0.0f) ? afterSample / beforeSample : 0.0f
+                            );
+                        }
+#endif
+                        memcpy(
+                            pOutput, mProcessBuffer.data(), totalSamples * sizeof(float)
+                        );
+                    } else if (mChannelCount == 1) {
+                        // Mono endpoint: duplicate the sample into L/R for the
+                        // stereo engine, then write back the left channel only.
+                        // Indexing pOutput[i + 1] here would read/write one
+                        // float past the valid frame region.
+                        if (mProcessBuffer.size() < frameCount * 2) {
+                            mProcessBuffer.resize(frameCount * 2);
+                        }
+                        for (UINT32 i = 0; i < frameCount; i++) {
+                            mProcessBuffer[i * 2] = pOutput[i];
+                            mProcessBuffer[i * 2 + 1] = pOutput[i];
+                        }
+                        mEngine->process(mProcessBuffer, frameCount);
+                        for (UINT32 i = 0; i < frameCount; i++) {
+                            pOutput[i] = mProcessBuffer[i * 2];
+                        }
+                    } else {
+                        if (mProcessBuffer.size() < frameCount * 2) {
+                            mProcessBuffer.resize(frameCount * 2);
+                        }
+                        for (UINT32 i = 0; i < frameCount; i++) {
+                            mProcessBuffer[i * 2] = pOutput[i * mChannelCount];
+                            mProcessBuffer[i * 2 + 1] = pOutput[i * mChannelCount + 1];
+                        }
+                        mEngine->process(mProcessBuffer, frameCount);
+                        for (UINT32 i = 0; i < frameCount; i++) {
+                            pOutput[i * mChannelCount] = mProcessBuffer[i * 2];
+                            pOutput[i * mChannelCount + 1] = mProcessBuffer[i * 2 + 1];
+                        }
+                    }
                 }
-                memcpy(mProcessBuffer.data(), pOutput, totalSamples * sizeof(float));
-                float beforeSample = mProcessBuffer[0];
-                {
-                    std::lock_guard<std::mutex> g(mEngineLock);
-                    mEngine->process(mProcessBuffer, frameCount);
-                }
-                float afterSample = mProcessBuffer[0];
-                if (apoProcessCount < 15) {
-                    ViPERLog(
-                        "[ViPER] Engine: before=%.6f after=%.6f delta=%.6f scale=%.3f\n",
-                        beforeSample,
-                        afterSample,
-                        afterSample - beforeSample,
-                        (beforeSample != 0.0f) ? afterSample / beforeSample : 0.0f
-                    );
-                }
-                memcpy(pOutput, mProcessBuffer.data(), totalSamples * sizeof(float));
+            }
+
+            // Update live wired stream & pipeline telemetry on EVERY packet
+            // (active playback, Master-OFF passthrough, or BUFFER_SILENT).
+            if (mEngine) {
+                const bool isSilentBuf =
+                    (ppInputConnections[0]->u32BufferFlags == BUFFER_SILENT);
+                const bool inPlaceBuf = (pInput == pOutput);
+                constexpr uint32_t kApoFlags = static_cast<uint32_t>(
+                    APO_FLAG_SAMPLESPERFRAME_MUST_MATCH | APO_FLAG_FRAMESPERSECOND_MUST_MATCH
+                    | APO_FLAG_BITSPERSAMPLE_MUST_MATCH | APO_FLAG_INPLACE
+                );
+                mEngine->UpdateStreamTelemetry(
+                    pOutput,
+                    frameCount,
+                    mChannelCount,
+                    mSampleRate,
+                    mMaxFrames,
+                    isSilentBuf,
+                    inPlaceBuf,
+                    masterOn,
+                    kApoFlags
+                );
             }
 
             ppOutputConnections[0]->u32ValidFrameCount = frameCount;
@@ -516,64 +737,128 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
 #pragma AVRT_CODE_END
 
 void CViPER4WindowsMFX::TryOpenSharedMemory() {
-    if (mSharedParams) return;
+    if (mSharedParams && mParamEvent && mBulkData && mBulkEvent) {
+        return;
+    }
 
     ULONGLONG now = GetTickCount64();
-    if (mLastShmAttempt != 0 && (now - mLastShmAttempt) < 1000) return;
+    if (mLastShmAttempt != 0 && (now - mLastShmAttempt) < 500) return;
     mLastShmAttempt = now;
 
-    mMapFile = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, VIPER_SHM_NAME);
-    DWORD openErr = GetLastError();
-    if (mMapFile) {
-        mSharedParams = static_cast<ViPERSharedParams *>(MapViewOfFile(
-            mMapFile, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(ViPERSharedParams)
-        ));
-        if (mSharedParams) {
-            mSharedParams->apoSampleRate = mSampleRate;
-            snprintf(
-                mSharedParams->apoVersionString,
-                sizeof(mSharedParams->apoVersionString),
-                "%s(%s)",
-                VERSION_NAME,
-                VIPER_STRINGIFY(VERSION_CODE)
+    // Build an Everyone Full Access DACL so both elevated and standard non-admin
+    // ViPER4Windows.exe processes can open and write to Global\ mappings created
+    // by audiodg.exe (which holds SeCreateGlobalPrivilege).
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = FALSE;
+    const BOOL hasSd = ConvertStringSecurityDescriptorToSecurityDescriptorA(
+        "D:(A;OICI;GA;;;WD)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, nullptr
+    );
+    LPSECURITY_ATTRIBUTES pSa = hasSd ? &sa : nullptr;
+
+    if (!mSharedParams) {
+        mMapFile =
+            OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, VIPER_SHM_NAME);
+        if (!mMapFile) {
+            mMapFile = CreateFileMappingW(
+                INVALID_HANDLE_VALUE, pSa, PAGE_READWRITE, 0, 4096, VIPER_SHM_NAME
             );
-            strncpy_s(
-                mSharedParams->apoArchString,
-                sizeof(mSharedParams->apoArchString),
-                kArch,
-                _TRUNCATE
-            );
-            mLastSequence.store(UINT32_MAX, std::memory_order_relaxed);
-            ViPERLog("[ViPER] TryOpenSharedMemory: SUCCESS shm=%p\n", mSharedParams);
-        } else {
-            ViPERLog(
-                "[ViPER] TryOpenSharedMemory: MapViewOfFile FAILED err=%lu\n",
-                GetLastError()
-            );
-            CloseHandle(mMapFile);
-            mMapFile = nullptr;
         }
-    } else {
-        ViPERLog(
-            "[ViPER] TryOpenSharedMemory: OpenFileMapping FAILED err=%lu\n", openErr
-        );
+        DWORD openErr = GetLastError();
+        if (mMapFile) {
+            mSharedParams = static_cast<ViPERSharedParams *>(MapViewOfFile(
+                mMapFile, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(ViPERSharedParams)
+            ));
+            if (mSharedParams) {
+                if (mLockedOnce) {
+                    mSharedParams->apoSampleRate = mSampleRate;
+                }
+                snprintf(
+                    mSharedParams->apoVersionString,
+                    sizeof(mSharedParams->apoVersionString),
+                    "%s(%s)",
+                    VERSION_NAME,
+                    VIPER_STRINGIFY(VERSION_CODE)
+                );
+                strncpy_s(
+                    mSharedParams->apoArchString,
+                    sizeof(mSharedParams->apoArchString),
+                    kArch,
+                    _TRUNCATE
+                );
+                mLastSequence.store(UINT32_MAX, std::memory_order_relaxed);
+                mLoggedShmWaiting = false;
+                ViPERLogLevel(
+                    "INFO", "SHM", "Connected to ViPER4Windows Params SHM (%p, ver=%s)",
+                    mSharedParams, mSharedParams->apoVersionString
+                );
+            } else {
+                ViPERLogLevel("ERROR", "SHM", "MapViewOfFile(Params) failed: err=%lu", GetLastError());
+                CloseHandle(mMapFile);
+                mMapFile = nullptr;
+            }
+        } else if (!mLoggedShmWaiting) {
+            mLoggedShmWaiting = true;
+            ViPERLogLevel(
+                "WARN",
+                "SHM",
+                "Could not open or create %ls (err=%lu)",
+                VIPER_SHM_NAME,
+                openErr
+            );
+        }
     }
 
     if (!mParamEvent) {
         mParamEvent = OpenEventW(SYNCHRONIZE, FALSE, VIPER_EVENT_NAME);
+        if (!mParamEvent) {
+            mParamEvent = CreateEventW(pSa, FALSE, FALSE, VIPER_EVENT_NAME);
+        }
     }
-    if (!mBulkMapFile) {
-        mBulkMapFile = OpenFileMappingW(FILE_MAP_READ, FALSE, VIPER_BULK_SHM_NAME);
+    if (!mBulkData) {
+        if (!mBulkMapFile) {
+            mBulkMapFile = OpenFileMappingW(FILE_MAP_READ, FALSE, VIPER_BULK_SHM_NAME);
+            if (!mBulkMapFile) {
+                mBulkMapFile = CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    pSa,
+                    PAGE_READWRITE,
+                    0,
+                    VIPER_BULK_SHM_SIZE,
+                    VIPER_BULK_SHM_NAME
+                );
+            }
+        }
         if (mBulkMapFile) {
-            mBulkData =
-                MapViewOfFile(mBulkMapFile, FILE_MAP_READ, 0, 0, VIPER_BULK_SHM_SIZE);
+            mBulkData = static_cast<const uint8_t *>(
+                MapViewOfFile(mBulkMapFile, FILE_MAP_READ, 0, 0, VIPER_BULK_SHM_SIZE)
+            );
+            if (mBulkData) {
+                // Force fresh load of all 4 persistent slots for this APO instance!
+                for (uint32_t i = 0; i < VIPER_BULK_SLOT_COUNT; ++i) {
+                    mLastBulkSlotSeq[i].store(0, std::memory_order_release);
+                }
+                ViPERLogLevel(
+                    "INFO", "BulkData", "Connected to BulkData v2 persistent 8MB mapping (%p)", mBulkData
+                );
+            } else {
+                ViPERLogLevel(
+                    "ERROR", "BulkData", "MapViewOfFile(BulkData_v2) failed: err=%lu", GetLastError()
+                );
+                CloseHandle(mBulkMapFile);
+                mBulkMapFile = nullptr;
+            }
         }
     }
     if (!mBulkEvent) {
         mBulkEvent = OpenEventW(SYNCHRONIZE, FALSE, VIPER_BULK_EVENT_NAME);
+        if (!mBulkEvent) {
+            mBulkEvent = CreateEventW(pSa, FALSE, FALSE, VIPER_BULK_EVENT_NAME);
+        }
     }
-    if (!mBulkAckEvent) {
-        mBulkAckEvent = OpenEventW(EVENT_MODIFY_STATE, FALSE, VIPER_BULK_ACK_EVENT_NAME);
+
+    if (hasSd && sa.lpSecurityDescriptor) {
+        LocalFree(sa.lpSecurityDescriptor);
     }
 }
 
@@ -602,13 +887,18 @@ void CViPER4WindowsMFX::CloseSharedMemory() {
         CloseHandle(mBulkEvent);
         mBulkEvent = nullptr;
     }
-    if (mBulkAckEvent) {
-        CloseHandle(mBulkAckEvent);
-        mBulkAckEvent = nullptr;
+    if (mLiveprogConsole) {
+        UnmapViewOfFile(mLiveprogConsole);
+        mLiveprogConsole = nullptr;
+    }
+    if (mConsoleMapFile) {
+        CloseHandle(mConsoleMapFile);
+        mConsoleMapFile = nullptr;
     }
 }
 
 void CViPER4WindowsMFX::StartParamWatch() {
+    if (mWatchThread) return;
     mShutdownEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     mWatchThread = CreateThread(nullptr, 0, ParamWatchThread, this, 0, nullptr);
 }
@@ -618,7 +908,7 @@ void CViPER4WindowsMFX::StopParamWatch() {
         SetEvent(mShutdownEvent);
     }
     if (mWatchThread) {
-        WaitForSingleObject(mWatchThread, 2000);
+        WaitForSingleObject(mWatchThread, INFINITE);
         CloseHandle(mWatchThread);
         mWatchThread = nullptr;
     }
@@ -631,30 +921,40 @@ void CViPER4WindowsMFX::StopParamWatch() {
 unsigned long __stdcall CViPER4WindowsMFX::ParamWatchThread(void *parameter) {
     auto *self = static_cast<CViPER4WindowsMFX *>(parameter);
 
+    DWORD taskIndex = 0;
+    HANDLE mmcssHandle = AvSetMmThreadCharacteristicsW(L"Audio", &taskIndex);
+
     while (true) {
         self->TryOpenSharedMemory();
 
+        // Always sync BulkData slots BEFORE params so newly spawned APO
+        // instances have Convolver/DDC/ArbEq/Liveprog loaded immediately when
+        // their enable flags turn ON!
+        self->CheckBulkSlots();
         self->CheckAndApplyParams();
 
         HANDLE handles[3] = {self->mShutdownEvent, nullptr, nullptr};
         DWORD handleCount = 1;
-        if (self->mParamEvent) {
-            handles[handleCount++] = self->mParamEvent;
-        }
         if (self->mBulkEvent) {
             handles[handleCount++] = self->mBulkEvent;
         }
+        if (self->mParamEvent) {
+            handles[handleCount++] = self->mParamEvent;
+        }
 
-        DWORD timeout = (handleCount > 1) ? INFINITE : 1000;
+        // Responsive 25ms poll when connected guarantees EVERY concurrent APO
+        // instance catches updates within <=25ms even if another instance
+        // consumes the auto-reset event wakeup!
+        DWORD timeout = (self->mSharedParams != nullptr) ? 25 : 500;
         DWORD result = WaitForMultipleObjects(handleCount, handles, FALSE, timeout);
         if (result == WAIT_OBJECT_0) break;
 
-        if (handleCount == 3 && result == WAIT_OBJECT_0 + 2) {
-            self->ProcessBulkData();
-            if (self->mBulkAckEvent) SetEvent(self->mBulkAckEvent);
-        }
-
+        self->CheckBulkSlots();
         self->CheckAndApplyParams();
+    }
+
+    if (mmcssHandle) {
+        AvRevertMmThreadCharacteristics(mmcssHandle);
     }
     return 0;
 }
@@ -663,11 +963,13 @@ void CViPER4WindowsMFX::CheckAndApplyParams() {
     if (!mSharedParams) return;
 
     uint32_t seq = mSharedParams->sequenceNumber;
+    if (seq == 0) return;
     if (seq != mLastSequence.load(std::memory_order_relaxed)) {
         MemoryBarrier();
         ViPERSharedParams newParams;
         memcpy(&newParams, mSharedParams, sizeof(ViPERSharedParams));
-        if (newParams.sequenceNumber != seq) return;
+        MemoryBarrier();
+        if (mSharedParams->sequenceNumber != seq) return;
         mLastSequence.store(seq, std::memory_order_relaxed);
 
         {
@@ -677,72 +979,271 @@ void CViPER4WindowsMFX::CheckAndApplyParams() {
     }
 }
 
-void CViPER4WindowsMFX::ProcessBulkData() {
-    if (!mBulkData) return;
+void CViPER4WindowsMFX::PublishLiveprogConsole(const LiveprogCompileReport &report) {
+    if (!mLiveprogConsole) return;
 
-    auto *hdr = static_cast<const ViPERBulkHeader *>(mBulkData);
-    const uint8_t *payload =
-        static_cast<const uint8_t *>(mBulkData) + sizeof(ViPERBulkHeader);
-    uint32_t maxPayload = VIPER_BULK_SHM_SIZE - sizeof(ViPERBulkHeader);
+    InterlockedIncrement(reinterpret_cast<volatile LONG *>(&mLiveprogConsole->writeSeq));
+    MemoryBarrier();
 
-    if (hdr->dataSize > maxPayload) return;
+    mLiveprogConsole->magic = VIPER_LIVEPROG_CONSOLE_MAGIC;
+    mLiveprogConsole->version = 1;
+    mLiveprogConsole->compileSeq = ++mCompileSeqCounter;
+    mLiveprogConsole->statusCode = report.statusCode;
+    mLiveprogConsole->initTimeUs = report.initTimeUs;
+    mLiveprogConsole->compileTimeUs = report.compileTimeUs;
 
-    std::lock_guard<std::mutex> g(mEngineLock);
+    memset(mLiveprogConsole->errorMsg, 0, sizeof(mLiveprogConsole->errorMsg));
+    if (!report.errorMsg.empty()) {
+        strncpy_s(
+            mLiveprogConsole->errorMsg,
+            sizeof(mLiveprogConsole->errorMsg),
+            report.errorMsg.c_str(),
+            _TRUNCATE
+        );
+    }
 
-    switch (hdr->command) {
+    const size_t maxConsole = sizeof(mLiveprogConsole->consoleText) - 1;
+    const size_t copyLen =
+        (report.consoleOutput.size() < maxConsole) ? report.consoleOutput.size() : maxConsole;
+    if (copyLen > 0) {
+        memcpy(mLiveprogConsole->consoleText, report.consoleOutput.data(), copyLen);
+    }
+    mLiveprogConsole->consoleText[copyLen] = '\0';
+    mLiveprogConsole->consoleBytes = static_cast<uint32_t>(copyLen);
+
+    MemoryBarrier();
+    InterlockedIncrement(reinterpret_cast<volatile LONG *>(&mLiveprogConsole->writeSeq));
+}
+
+void CViPER4WindowsMFX::CheckBulkSlots() {
+    if (!mBulkData || !mEngine) return;
+    ProcessBulkSlot(VIPER_BULK_SLOT_DDC, VIPER_BULK_DDC_OFFSET, VIPER_BULK_DDC_CAPACITY);
+    ProcessBulkSlot(VIPER_BULK_SLOT_CONVOLVER, VIPER_BULK_CONV_OFFSET, VIPER_BULK_CONV_CAPACITY);
+    ProcessBulkSlot(VIPER_BULK_SLOT_ARB_EQ, VIPER_BULK_ARBEQ_OFFSET, VIPER_BULK_ARBEQ_CAPACITY);
+    ProcessBulkSlot(VIPER_BULK_SLOT_LIVEPROG, VIPER_BULK_LIVEPROG_OFFSET, VIPER_BULK_LIVEPROG_CAPACITY);
+}
+
+void CViPER4WindowsMFX::ProcessBulkSlot(
+    uint32_t slotIndex, uint32_t slotOffset, uint32_t slotCapacity
+) {
+    const uint8_t *slotPtr = mBulkData + slotOffset;
+    const auto *volHdr = reinterpret_cast<const volatile ViPERBulkSlotHeader *>(slotPtr);
+
+    const uint32_t seq1 = volHdr->writeSeq;
+    // Seqlock: 0 = never written, odd = writer active, same = already applied.
+    if (seq1 == 0 || (seq1 & 1u) != 0
+        || seq1 == mLastBulkSlotSeq[slotIndex].load(std::memory_order_acquire)) {
+        return;
+    }
+
+    MemoryBarrier();
+    ViPERBulkSlotHeader hdr{};
+    memcpy(&hdr, slotPtr, sizeof(ViPERBulkSlotHeader));
+
+    const uint32_t maxPayload = slotCapacity - sizeof(ViPERBulkSlotHeader);
+    if (hdr.magic != VIPER_BULK_MAGIC || hdr.version != VIPER_BULK_VERSION
+        || hdr.dataSize > maxPayload) {
+        return;
+    }
+
+    std::vector<uint8_t> localPayload(hdr.dataSize);
+    if (hdr.dataSize > 0) {
+        memcpy(localPayload.data(), slotPtr + sizeof(ViPERBulkSlotHeader), hdr.dataSize);
+    }
+
+    MemoryBarrier();
+    if (volHdr->writeSeq != seq1) {
+        // Writer modified the slot mid-copy — retry cleanly on next poll!
+        return;
+    }
+
+    if (hdr.dataSize > 0) {
+        const uint32_t actualCrc = CalcBulkCrc32(localPayload.data(), hdr.dataSize);
+        if (actualCrc != hdr.crc32) {
+            ViPERLogLevel(
+                "ERROR",
+                "BulkData",
+                "Slot %u CRC mismatch (calc=0x%08X exp=0x%08X size=%u) — ignoring corrupt payload",
+                slotIndex,
+                actualCrc,
+                hdr.crc32,
+                hdr.dataSize
+            );
+            mLastBulkSlotSeq[slotIndex].store(seq1, std::memory_order_release);
+            return;
+        }
+    }
+
+    // Advance sequence now that snapshot is verified (prevents infinite retry on bad data).
+    mLastBulkSlotSeq[slotIndex].store(seq1, std::memory_order_release);
+
+    switch (hdr.command) {
         case VIPER_BULK_CMD_DDC: {
-            if (hdr->dataSize < 4) break;
-            uint32_t arrSize = *reinterpret_cast<const uint32_t *>(payload);
-            if (arrSize > hdr->dataSize - 4) break;
-            signed char *arr = reinterpret_cast<signed char *>(
-                const_cast<uint8_t *>(payload + sizeof(uint32_t))
-            );
-            mEngine->DispatchCommand(PARAM_HP_DDC_COEFFICIENTS, 0, 0, 0, 0, arrSize, arr);
-            break;
-        }
-
-        case VIPER_BULK_CMD_CONVOLVER_PREPARE:
-            mEngine->DispatchCommand(
-                PARAM_HP_CONVOLVER_PREPARE_BUFFER,
-                static_cast<int>(hdr->arg1),
-                static_cast<int>(hdr->arg2),
-                0,
-                0,
-                0,
-                nullptr
-            );
-            break;
-
-        case VIPER_BULK_CMD_CONVOLVER_CHUNK: {
-            if (hdr->dataSize < 8) break;
-            int chunkIndex = *reinterpret_cast<const int *>(payload);
-            uint32_t floatsInChunk =
-                *reinterpret_cast<const uint32_t *>(payload + sizeof(int));
-            uint32_t floatDataSize = hdr->dataSize - sizeof(int) - sizeof(uint32_t);
-            if (floatsInChunk > floatDataSize) break;
-            const uint8_t *floatData = payload + sizeof(int) + sizeof(uint32_t);
-            mEngine->DispatchCommand(
-                PARAM_HP_CONVOLVER_SET_BUFFER,
-                chunkIndex,
-                0,
-                0,
-                0,
-                floatsInChunk,
-                reinterpret_cast<signed char *>(const_cast<uint8_t *>(floatData))
+            if (hdr.dataSize == 0 || hdr.arg1 == 0) {
+                std::lock_guard<std::mutex> g(mEngineLock);
+                mEngine->LoadDdcCoeffs(0, nullptr, nullptr);
+                ViPERLogLevel("INFO", "DDC", "Cleared DDC coefficients (seq=%u)", seq1);
+                break;
+            }
+            const uint32_t floatCount = hdr.arg1; // float count per SR (44.1k + 48k)
+            if (static_cast<uint64_t>(floatCount) * 2 * sizeof(float) > hdr.dataSize) {
+                ViPERLogLevel(
+                    "ERROR",
+                    "DDC",
+                    "Invalid DDC payload size (%u bytes for %u floats/SR)",
+                    hdr.dataSize,
+                    floatCount
+                );
+                break;
+            }
+            const float *c441 = reinterpret_cast<const float *>(localPayload.data());
+            const float *c48 = c441 + floatCount;
+            {
+                std::lock_guard<std::mutex> g(mEngineLock);
+                mEngine->LoadDdcCoeffs(floatCount, c441, c48);
+            }
+            ViPERLogLevel(
+                "INFO",
+                "DDC",
+                "Loaded DDC profile: %u biquad sections (%u floats/SR, seq=%u)",
+                floatCount / 5,
+                floatCount,
+                seq1
             );
             break;
         }
 
-        case VIPER_BULK_CMD_CONVOLVER_COMMIT:
-            mEngine->DispatchCommand(
-                PARAM_HP_CONVOLVER_COMMIT_BUFFER,
-                static_cast<int>(hdr->arg1),
-                static_cast<int>(hdr->arg2),
-                static_cast<int>(hdr->arg3),
-                0,
-                0,
-                nullptr
+        case VIPER_BULK_CMD_CONVOLVER: {
+            if (hdr.dataSize == 0 || hdr.arg1 == 0 || hdr.arg2 == 0) {
+                // Off mEngineLock — Convolver handles microsecond swap internally!
+                mEngine->UnloadConvolverKernel();
+                ViPERLogLevel("INFO", "Convolver", "Unloaded IR kernel (seq=%u)", seq1);
+                break;
+            }
+            const uint32_t channels = hdr.arg1;
+            const uint32_t frames = hdr.arg2;
+            const uint64_t expectedBytes =
+                static_cast<uint64_t>(channels) * frames * sizeof(float);
+            if (expectedBytes > hdr.dataSize) {
+                ViPERLogLevel(
+                    "ERROR",
+                    "Convolver",
+                    "Truncated IR payload (%u bytes < expected %llu for %uch x %u frames)",
+                    hdr.dataSize,
+                    expectedBytes,
+                    channels,
+                    frames
+                );
+                break;
+            }
+            const float *samples = reinterpret_cast<const float *>(localPayload.data());
+            uint32_t effectiveFrames = frames;
+            uint32_t effectiveCrc = hdr.crc32;
+            std::vector<float> resampledBuf;
+            const uint32_t irRate = hdr.arg3;
+            const uint32_t hostRate = mActiveSampleRate.load(std::memory_order_acquire);
+
+            // Headless Hi-Res safeguard: if the user switched DAC rate (e.g. 48 -> 192/384 kHz)
+            // while GUI was closed, resample the cached IR in C++ off-lock so Convolver stays
+            // pitch-exact and 0 dB gain-exact automatically!
+            if (irRate >= 8000u && hostRate >= 8000u && irRate != hostRate) {
+                resampledBuf = LanczosResampler::ResampleImpulseInterleaved(
+                    samples, frames, channels, irRate, hostRate, 1500000u
+                );
+                if (resampledBuf.size() >= static_cast<size_t>(channels) * 16u) {
+                    samples = resampledBuf.data();
+                    effectiveFrames = static_cast<uint32_t>(resampledBuf.size() / channels);
+                    effectiveCrc = 0; // force Convolver to compute fresh CRC for resampled IR
+                    ViPERLogLevel(
+                        "INFO",
+                        "Convolver",
+                        "Headless Lanczos-3 IR resample %u -> %u Hz (%u -> %u frames)",
+                        irRate,
+                        hostRate,
+                        frames,
+                        effectiveFrames
+                    );
+                }
+            }
+
+            // Heavy pffft plan build runs OFF mEngineLock — zero RT audio dropout!
+            const bool ok =
+                mEngine->LoadConvolverKernelDirect(samples, effectiveFrames, channels, effectiveCrc);
+            if (ok) {
+                ViPERLogLevel(
+                    "INFO",
+                    "Convolver",
+                    "Loaded IR kernel OK: %u ch, %u frames (%.1f ms @ %u Hz, seq=%u)",
+                    channels,
+                    effectiveFrames,
+                    (hostRate > 0) ? (effectiveFrames * 1000.0 / hostRate) : 0.0,
+                    hostRate,
+                    seq1
+                );
+            } else {
+                ViPERLogLevel(
+                    "ERROR",
+                    "Convolver",
+                    "Failed to build FFT kernel (%u ch, %u frames, seq=%u)",
+                    channels,
+                    frames,
+                    seq1
+                );
+            }
+            break;
+        }
+
+        case VIPER_BULK_CMD_ARB_EQ: {
+            const bool linearPhase = (hdr.arg1 != 0);
+            std::string eqStr(
+                reinterpret_cast<const char *>(localPayload.data()), localPayload.size()
             );
+            // Builds FIR kernel OFF mEngineLock — zero RT audio dropout!
+            const bool ok = mEngine->LoadArbEqConfig(eqStr, linearPhase);
+            ViPERLogLevel(
+                ok ? "INFO" : "WARN",
+                "ArbEQ",
+                "Loaded Arbitrary EQ (%u bytes, linearPhase=%d, ok=%d, seq=%u)",
+                hdr.dataSize,
+                linearPhase ? 1 : 0,
+                ok ? 1 : 0,
+                seq1
+            );
+            break;
+        }
+
+        case VIPER_BULK_CMD_LIVEPROG: {
+            std::string script(
+                reinterpret_cast<const char *>(localPayload.data()), localPayload.size()
+            );
+            LiveprogCompileReport report{};
+            // Compiles EEL2 VM & executes @init OFF mEngineLock — zero RT dropout!
+            const bool ok = mEngine->LoadLiveprogScript(script, &report);
+            PublishLiveprogConsole(report);
+            if (ok) {
+                ViPERLogLevel(
+                    "INFO",
+                    "Liveprog",
+                    "Compiled EEL2 script OK (%u bytes, compile=%.2fms, init=%.3fms, seq=%u)",
+                    hdr.dataSize,
+                    report.compileTimeUs / 1000.0,
+                    report.initTimeUs / 1000.0,
+                    seq1
+                );
+            } else {
+                ViPERLogLevel(
+                    "ERROR",
+                    "Liveprog",
+                    "EEL2 script error (code=%d): %s",
+                    report.statusCode,
+                    report.errorMsg.c_str()
+                );
+            }
+            break;
+        }
+
+        default:
+            ViPERLogLevel("WARN", "BulkData", "Unknown bulk command %u in slot %u", hdr.command, slotIndex);
             break;
     }
 }
@@ -771,308 +1272,498 @@ void CViPER4WindowsMFX::ApplyParamsToEngine(const ViPERSharedParams &p) {
     mMasterEnabled.store(p.masterEnabled != 0, std::memory_order_relaxed);
     if (!p.masterEnabled) {
         mEngine->resetAllEffects();
+        // resetAllEffects cleared engine state, so the diff baseline below is
+        // stale: force a full re-dispatch on the next master-ON apply.
+        mHaveLastApplied = false;
         return;
     }
 
     bool isSpk = (p.fxType == 1);
-    cmd(PARAM_FX_TYPE_SWITCH, isSpk ? 1 : 0);
+    // PARAM_FX_TYPE_SWITCH has no handler in ViPER::DispatchCommand; HP/SPK
+    // mode is carried entirely by the per-param IDs below, so nothing is sent.
 
-    cmd(isSpk ? PARAM_SPK_OUTPUT_VOLUME : PARAM_HP_OUTPUT_VOLUME, p.outputVolume);
-    cmd(isSpk ? PARAM_SPK_CHANNEL_PAN : PARAM_HP_CHANNEL_PAN, p.channelPan);
-    cmd(isSpk ? PARAM_SPK_LIMITER : PARAM_HP_LIMITER, p.limiterThreshold);
+    // Diff-apply: only dispatch groups whose source fields changed since the
+    // last applied snapshot. A full re-apply is ~230 dispatches under
+    // mEngineLock (the RT thread bypasses the engine while it is held); a
+    // single toggle now costs a handful of commands instead. Force everything
+    // when there is no valid baseline or when fxType flipped (every param ID
+    // switches between the HP and SPK banks).
+    const ViPERSharedParams &prev = mLastApplied;
+    const bool force = !mHaveLastApplied || p.fxType != prev.fxType;
+// Byte-compare the packed field range [firstField, lastField] between the
+// incoming snapshot and the applied baseline. Each group's fields are
+// contiguous and in declaration order in ViPERSharedParams.
+#define VIPER_CHANGED(firstField, lastField) \
+    (force || memcmp(&p.firstField, &prev.firstField, \
+                  offsetof(ViPERSharedParams, lastField) + sizeof(p.lastField) \
+                      - offsetof(ViPERSharedParams, firstField)) != 0)
 
-    cmd(isSpk ? PARAM_SPK_AGC_ENABLE : PARAM_HP_AGC_ENABLE, p.agcEnabled);
-    cmd(isSpk ? PARAM_SPK_AGC_RATIO : PARAM_HP_AGC_RATIO, p.agcStrength);
-    cmd(isSpk ? PARAM_SPK_AGC_VOLUME : PARAM_HP_AGC_VOLUME, p.agcThreshold);
-    cmd(isSpk ? PARAM_SPK_AGC_MAX_SCALER : PARAM_HP_AGC_MAX_SCALER, p.agcMaxGain);
-
-    cmd(isSpk ? PARAM_SPK_DDC_ENABLE : PARAM_HP_DDC_ENABLE, p.ddcEnabled);
-
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_ENABLE : PARAM_HP_FET_COMPRESSOR_ENABLE,
-        p.fetCompressorEnabled);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_THRESHOLD : PARAM_HP_FET_COMPRESSOR_THRESHOLD,
-        p.fetCompressorThreshold);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_RATIO : PARAM_HP_FET_COMPRESSOR_RATIO,
-        p.fetCompressorRatio);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_KNEE : PARAM_HP_FET_COMPRESSOR_KNEE,
-        p.fetCompressorKnee);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_AUTO_KNEE : PARAM_HP_FET_COMPRESSOR_AUTO_KNEE,
-        p.fetCompressorAutoKnee);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_GAIN : PARAM_HP_FET_COMPRESSOR_GAIN,
-        p.fetCompressorGain);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_AUTO_GAIN : PARAM_HP_FET_COMPRESSOR_AUTO_GAIN,
-        p.fetCompressorAutoGain);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_ATTACK : PARAM_HP_FET_COMPRESSOR_ATTACK,
-        p.fetCompressorAttack);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_AUTO_ATTACK
-              : PARAM_HP_FET_COMPRESSOR_AUTO_ATTACK,
-        p.fetCompressorAutoAttack);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_RELEASE : PARAM_HP_FET_COMPRESSOR_RELEASE,
-        p.fetCompressorRelease);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_AUTO_RELEASE
-              : PARAM_HP_FET_COMPRESSOR_AUTO_RELEASE,
-        p.fetCompressorAutoRelease);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_KNEE_MULTI : PARAM_HP_FET_COMPRESSOR_KNEE_MULTI,
-        p.fetCompressorKneeMulti);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_MAX_ATTACK : PARAM_HP_FET_COMPRESSOR_MAX_ATTACK,
-        p.fetCompressorMaxAttack);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_MAX_RELEASE
-              : PARAM_HP_FET_COMPRESSOR_MAX_RELEASE,
-        p.fetCompressorMaxRelease);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_CREST : PARAM_HP_FET_COMPRESSOR_CREST,
-        p.fetCompressorCrest);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_ADAPT : PARAM_HP_FET_COMPRESSOR_ADAPT,
-        p.fetCompressorAdapt);
-    cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_NO_CLIP : PARAM_HP_FET_COMPRESSOR_NO_CLIP,
-        p.fetCompressorNoClip);
-
-    cmd(isSpk ? PARAM_SPK_SPECTRUM_EXTENSION_ENABLE : PARAM_HP_SPECTRUM_EXTENSION_ENABLE,
-        p.spectrumExtensionEnabled);
-    cmd(isSpk ? PARAM_SPK_SPECTRUM_EXTENSION_BARK : PARAM_HP_SPECTRUM_EXTENSION_BARK,
-        p.spectrumExtensionBark);
-    cmd(isSpk ? PARAM_SPK_SPECTRUM_EXTENSION_BARK_RECONSTRUCT
-              : PARAM_HP_SPECTRUM_EXTENSION_BARK_RECONSTRUCT,
-        p.spectrumExtensionExciter);
-
-    cmd(isSpk ? PARAM_SPK_EQ_ENABLE : PARAM_HP_EQ_ENABLE, p.equalizerEnabled);
-    cmd(isSpk ? PARAM_SPK_EQ_BAND_COUNT : PARAM_HP_EQ_BAND_COUNT, p.equalizerBandCount);
-    for (uint32_t i = 0; i < p.equalizerBandCount && i < 31; i++) {
-        cmd(isSpk ? PARAM_SPK_EQ_BAND_LEVEL : PARAM_HP_EQ_BAND_LEVEL,
-            i,
-            p.equalizerBands[i]);
+    if (VIPER_CHANGED(outputVolume, limiterThreshold)) {
+        cmd(isSpk ? PARAM_SPK_OUTPUT_VOLUME : PARAM_HP_OUTPUT_VOLUME, p.outputVolume);
+        cmd(isSpk ? PARAM_SPK_CHANNEL_PAN : PARAM_HP_CHANNEL_PAN, p.channelPan);
+        cmd(isSpk ? PARAM_SPK_LIMITER : PARAM_HP_LIMITER, p.limiterThreshold);
     }
 
-    cmd(isSpk ? PARAM_SPK_CONVOLVER_ENABLE : PARAM_HP_CONVOLVER_ENABLE,
-        p.convolutionEnabled);
-    cmd(isSpk ? PARAM_SPK_CONVOLVER_CROSS_CHANNEL : PARAM_HP_CONVOLVER_CROSS_CHANNEL,
-        p.convolutionCrossChannel);
-
-    cmd(isSpk ? PARAM_SPK_FIELD_SURROUND_ENABLE : PARAM_HP_FIELD_SURROUND_ENABLE,
-        p.fieldSurroundEnabled);
-    cmd(isSpk ? PARAM_SPK_FIELD_SURROUND_WIDENING : PARAM_HP_FIELD_SURROUND_WIDENING,
-        p.fieldSurroundWidening);
-    cmd(isSpk ? PARAM_SPK_FIELD_SURROUND_MID_IMAGE : PARAM_HP_FIELD_SURROUND_MID_IMAGE,
-        p.fieldSurroundMidImage);
-    cmd(isSpk ? PARAM_SPK_FIELD_SURROUND_DEPTH : PARAM_HP_FIELD_SURROUND_DEPTH,
-        p.fieldSurroundDepth);
-
-    cmd(isSpk ? PARAM_SPK_DIFF_SURROUND_ENABLE : PARAM_HP_DIFF_SURROUND_ENABLE,
-        p.diffSurroundEnabled);
-    cmd(isSpk ? PARAM_SPK_DIFF_SURROUND_DELAY : PARAM_HP_DIFF_SURROUND_DELAY,
-        p.diffSurroundDelay);
-    cmd(isSpk ? PARAM_SPK_DIFF_SURROUND_REVERSE : PARAM_HP_DIFF_SURROUND_REVERSE,
-        p.diffSurroundReverse);
-    cmd(isSpk ? PARAM_SPK_DIFF_SURROUND_WET_DRY_MIX : PARAM_HP_DIFF_SURROUND_WET_DRY_MIX,
-        p.diffSurroundWetDryMix);
-    cmd(isSpk ? PARAM_SPK_DIFF_SURROUND_LP_CUTOFF : PARAM_HP_DIFF_SURROUND_LP_CUTOFF,
-        p.diffSurroundLpCutoff);
-
-    cmd(isSpk ? PARAM_SPK_HEADPHONE_SURROUND_ENABLE : PARAM_HP_HEADPHONE_SURROUND_ENABLE,
-        p.vheEnabled);
-    cmd(isSpk ? PARAM_SPK_HEADPHONE_SURROUND_STRENGTH
-              : PARAM_HP_HEADPHONE_SURROUND_STRENGTH,
-        p.vheQuality);
-
-    cmd(isSpk ? PARAM_SPK_REVERB_ENABLE : PARAM_HP_REVERB_ENABLE, p.reverberationEnabled);
-    cmd(isSpk ? PARAM_SPK_REVERB_ROOM_SIZE : PARAM_HP_REVERB_ROOM_SIZE,
-        p.reverberationRoomSize);
-    cmd(isSpk ? PARAM_SPK_REVERB_ROOM_WIDTH : PARAM_HP_REVERB_ROOM_WIDTH,
-        p.reverberationRoomWidth);
-    cmd(isSpk ? PARAM_SPK_REVERB_ROOM_DAMPENING : PARAM_HP_REVERB_ROOM_DAMPENING,
-        p.reverberationRoomDampening);
-    cmd(isSpk ? PARAM_SPK_REVERB_ROOM_WET_SIGNAL : PARAM_HP_REVERB_ROOM_WET_SIGNAL,
-        p.reverberationWetSignal);
-    cmd(isSpk ? PARAM_SPK_REVERB_ROOM_DRY_SIGNAL : PARAM_HP_REVERB_ROOM_DRY_SIGNAL,
-        p.reverberationDrySignal);
-
-    cmd(isSpk ? PARAM_SPK_DYNAMIC_SYSTEM_ENABLE : PARAM_HP_DYNAMIC_SYSTEM_ENABLE,
-        p.dynamicSystemEnabled);
-    cmd(isSpk ? PARAM_SPK_DYNAMIC_SYSTEM_X_COEFFICIENTS
-              : PARAM_HP_DYNAMIC_SYSTEM_X_COEFFICIENTS,
-        p.dynamicSystemXLow,
-        p.dynamicSystemXHigh);
-    cmd(isSpk ? PARAM_SPK_DYNAMIC_SYSTEM_Y_COEFFICIENTS
-              : PARAM_HP_DYNAMIC_SYSTEM_Y_COEFFICIENTS,
-        p.dynamicSystemYLow,
-        p.dynamicSystemYHigh);
-    cmd(isSpk ? PARAM_SPK_DYNAMIC_SYSTEM_SIDE_GAIN : PARAM_HP_DYNAMIC_SYSTEM_SIDE_GAIN,
-        p.dynamicSystemSideGainLow,
-        p.dynamicSystemSideGainHigh);
-    cmd(isSpk ? PARAM_SPK_DYNAMIC_SYSTEM_STRENGTH : PARAM_HP_DYNAMIC_SYSTEM_STRENGTH,
-        p.dynamicSystemStrength);
-
-    cmd(isSpk ? PARAM_SPK_TUBE_SIMULATOR_ENABLE : PARAM_HP_TUBE_SIMULATOR_ENABLE,
-        p.tubeSimulatorEnabled);
-
-    cmd(isSpk ? PARAM_SPK_BASS_ENABLE : PARAM_HP_BASS_ENABLE, p.viperBassEnabled);
-    cmd(isSpk ? PARAM_SPK_BASS_MODE : PARAM_HP_BASS_MODE, p.viperBassMode);
-    cmd(isSpk ? PARAM_SPK_BASS_FREQUENCY : PARAM_HP_BASS_FREQUENCY, p.viperBassFrequency);
-    cmd(isSpk ? PARAM_SPK_BASS_GAIN : PARAM_HP_BASS_GAIN, p.viperBassGain);
-    cmd(isSpk ? PARAM_SPK_BASS_ANTI_POP : PARAM_HP_BASS_ANTI_POP, p.viperBassAntiPop);
-
-    cmd(isSpk ? PARAM_SPK_BASS_MONO_ENABLE : PARAM_HP_BASS_MONO_ENABLE,
-        p.viperBassMonoEnabled);
-    cmd(isSpk ? PARAM_SPK_BASS_MONO_MODE : PARAM_HP_BASS_MONO_MODE, p.viperBassMonoMode);
-    cmd(isSpk ? PARAM_SPK_BASS_MONO_FREQUENCY : PARAM_HP_BASS_MONO_FREQUENCY,
-        p.viperBassMonoFrequency);
-    cmd(isSpk ? PARAM_SPK_BASS_MONO_GAIN : PARAM_HP_BASS_MONO_GAIN, p.viperBassMonoGain);
-    cmd(isSpk ? PARAM_SPK_BASS_MONO_ANTI_POP : PARAM_HP_BASS_MONO_ANTI_POP,
-        p.viperBassMonoAntiPop);
-
-    cmd(isSpk ? PARAM_SPK_CLARITY_ENABLE : PARAM_HP_CLARITY_ENABLE,
-        p.viperClarityEnabled);
-    cmd(isSpk ? PARAM_SPK_CLARITY_MODE : PARAM_HP_CLARITY_MODE, p.viperClarityMode);
-    cmd(isSpk ? PARAM_SPK_CLARITY_GAIN : PARAM_HP_CLARITY_GAIN, p.viperClarityGain);
-
-    cmd(isSpk ? PARAM_SPK_CURE_ENABLE : PARAM_HP_CURE_ENABLE, p.cureEnabled);
-    cmd(isSpk ? PARAM_SPK_CURE_STRENGTH : PARAM_HP_CURE_STRENGTH,
-        p.cureCrossfeedStrength);
-
-    cmd(isSpk ? PARAM_SPK_ANALOGX_ENABLE : PARAM_HP_ANALOGX_ENABLE, p.analogXEnabled);
-    cmd(isSpk ? PARAM_SPK_ANALOGX_MODE : PARAM_HP_ANALOGX_MODE, p.analogXMode);
-
-    cmd(PARAM_SPK_SPEAKER_CORRECTION_ENABLE, p.speakerCorrectionEnabled);
-
-    cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_ENABLE : PARAM_HP_MULTIBAND_COMP_ENABLE,
-        p.mbcEnabled);
-    for (int i = 0; i < 5; i++) {
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_ENABLE
-                  : PARAM_HP_MULTIBAND_COMP_BAND_ENABLE,
-            i,
-            p.mbcBandEnables[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_THRESHOLD
-                  : PARAM_HP_MULTIBAND_COMP_BAND_THRESHOLD,
-            i,
-            p.mbcThresholds[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_RATIO
-                  : PARAM_HP_MULTIBAND_COMP_BAND_RATIO,
-            i,
-            p.mbcRatios[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_KNEE
-                  : PARAM_HP_MULTIBAND_COMP_BAND_KNEE,
-            i,
-            p.mbcKnees[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_AUTO_GAIN
-                  : PARAM_HP_MULTIBAND_COMP_BAND_AUTO_GAIN,
-            i,
-            p.mbcAutoGains[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_GAIN
-                  : PARAM_HP_MULTIBAND_COMP_BAND_GAIN,
-            i,
-            p.mbcGains[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_AUTO_ATTACK
-                  : PARAM_HP_MULTIBAND_COMP_BAND_AUTO_ATTACK,
-            i,
-            p.mbcAutoAttacks[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_ATTACK
-                  : PARAM_HP_MULTIBAND_COMP_BAND_ATTACK,
-            i,
-            p.mbcAttacks[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_AUTO_RELEASE
-                  : PARAM_HP_MULTIBAND_COMP_BAND_AUTO_RELEASE,
-            i,
-            p.mbcAutoReleases[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_RELEASE
-                  : PARAM_HP_MULTIBAND_COMP_BAND_RELEASE,
-            i,
-            p.mbcReleases[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_AUTO_KNEE
-                  : PARAM_HP_MULTIBAND_COMP_BAND_AUTO_KNEE,
-            i,
-            p.mbcAutoKnees[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_KNEE_MULTI
-                  : PARAM_HP_MULTIBAND_COMP_BAND_KNEE_MULTI,
-            i,
-            p.mbcKneeMultis[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_MAX_ATTACK
-                  : PARAM_HP_MULTIBAND_COMP_BAND_MAX_ATTACK,
-            i,
-            p.mbcMaxAttacks[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_MAX_RELEASE
-                  : PARAM_HP_MULTIBAND_COMP_BAND_MAX_RELEASE,
-            i,
-            p.mbcMaxReleases[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_CREST
-                  : PARAM_HP_MULTIBAND_COMP_BAND_CREST,
-            i,
-            p.mbcCrests[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_ADAPT
-                  : PARAM_HP_MULTIBAND_COMP_BAND_ADAPT,
-            i,
-            p.mbcAdapts[i]);
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_NO_CLIP
-                  : PARAM_HP_MULTIBAND_COMP_BAND_NO_CLIP,
-            i,
-            p.mbcNoClips[i]);
+    if (VIPER_CHANGED(agcEnabled, agcThreshold)) {
+        cmd(isSpk ? PARAM_SPK_AGC_ENABLE : PARAM_HP_AGC_ENABLE, p.agcEnabled);
+        cmd(isSpk ? PARAM_SPK_AGC_RATIO : PARAM_HP_AGC_RATIO, p.agcStrength);
+        cmd(isSpk ? PARAM_SPK_AGC_VOLUME : PARAM_HP_AGC_VOLUME, p.agcThreshold);
+        cmd(isSpk ? PARAM_SPK_AGC_MAX_SCALER : PARAM_HP_AGC_MAX_SCALER, p.agcMaxGain);
     }
-    for (int i = 0; i < 4; i++) {
-        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_CROSSOVER_FREQ
-                  : PARAM_HP_MULTIBAND_COMP_CROSSOVER_FREQ,
-            i,
-            p.mbcCrossovers[i]);
+
+    if (VIPER_CHANGED(ddcEnabled, ddcEnabled)) {
+        cmd(isSpk ? PARAM_SPK_DDC_ENABLE : PARAM_HP_DDC_ENABLE, p.ddcEnabled);
     }
-    cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_COUNT : PARAM_HP_MULTIBAND_COMP_BAND_COUNT,
-        p.mbcBandCount);
 
-    cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_ENABLE : PARAM_HP_DYNAMIC_EQ_ENABLE, p.dynEqEnabled);
-    for (uint32_t i = 0; i < p.dynEqBandCount && i < 8; i++) {
-        cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_FREQ : PARAM_HP_DYNAMIC_EQ_BAND_FREQ,
-            i,
-            p.dynEqFreqs[i]);
-        cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_Q : PARAM_HP_DYNAMIC_EQ_BAND_Q,
-            i,
-            p.dynEqQs[i]);
-        cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_GAIN : PARAM_HP_DYNAMIC_EQ_BAND_GAIN,
-            i,
-            p.dynEqGains[i]);
-        cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_THRESHOLD
-                  : PARAM_HP_DYNAMIC_EQ_BAND_THRESHOLD,
-            i,
-            p.dynEqThresholds[i]);
-        cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_ATTACK : PARAM_HP_DYNAMIC_EQ_BAND_ATTACK,
-            i,
-            p.dynEqAttacks[i]);
-        cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_RELEASE : PARAM_HP_DYNAMIC_EQ_BAND_RELEASE,
-            i,
-            p.dynEqReleases[i]);
-        cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_FILTER_TYPE
-                  : PARAM_HP_DYNAMIC_EQ_BAND_FILTER_TYPE,
-            i,
-            p.dynEqFilterTypes[i]);
+    if (VIPER_CHANGED(fetCompressorEnabled, fetCompressorNoClip)) {
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_ENABLE : PARAM_HP_FET_COMPRESSOR_ENABLE,
+            p.fetCompressorEnabled);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_THRESHOLD
+                  : PARAM_HP_FET_COMPRESSOR_THRESHOLD,
+            p.fetCompressorThreshold);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_RATIO : PARAM_HP_FET_COMPRESSOR_RATIO,
+            p.fetCompressorRatio);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_KNEE : PARAM_HP_FET_COMPRESSOR_KNEE,
+            p.fetCompressorKnee);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_AUTO_KNEE
+                  : PARAM_HP_FET_COMPRESSOR_AUTO_KNEE,
+            p.fetCompressorAutoKnee);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_GAIN : PARAM_HP_FET_COMPRESSOR_GAIN,
+            p.fetCompressorGain);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_AUTO_GAIN
+                  : PARAM_HP_FET_COMPRESSOR_AUTO_GAIN,
+            p.fetCompressorAutoGain);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_ATTACK : PARAM_HP_FET_COMPRESSOR_ATTACK,
+            p.fetCompressorAttack);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_AUTO_ATTACK
+                  : PARAM_HP_FET_COMPRESSOR_AUTO_ATTACK,
+            p.fetCompressorAutoAttack);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_RELEASE : PARAM_HP_FET_COMPRESSOR_RELEASE,
+            p.fetCompressorRelease);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_AUTO_RELEASE
+                  : PARAM_HP_FET_COMPRESSOR_AUTO_RELEASE,
+            p.fetCompressorAutoRelease);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_KNEE_MULTI
+                  : PARAM_HP_FET_COMPRESSOR_KNEE_MULTI,
+            p.fetCompressorKneeMulti);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_MAX_ATTACK
+                  : PARAM_HP_FET_COMPRESSOR_MAX_ATTACK,
+            p.fetCompressorMaxAttack);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_MAX_RELEASE
+                  : PARAM_HP_FET_COMPRESSOR_MAX_RELEASE,
+            p.fetCompressorMaxRelease);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_CREST : PARAM_HP_FET_COMPRESSOR_CREST,
+            p.fetCompressorCrest);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_ADAPT : PARAM_HP_FET_COMPRESSOR_ADAPT,
+            p.fetCompressorAdapt);
+        cmd(isSpk ? PARAM_SPK_FET_COMPRESSOR_NO_CLIP : PARAM_HP_FET_COMPRESSOR_NO_CLIP,
+            p.fetCompressorNoClip);
     }
-    cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_COUNT : PARAM_HP_DYNAMIC_EQ_BAND_COUNT,
-        p.dynEqBandCount);
 
-    cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_ENABLE : PARAM_HP_STEREO_IMAGER_ENABLE,
-        p.stereoImagerEnabled);
-    cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_LOW_WIDTH : PARAM_HP_STEREO_IMAGER_LOW_WIDTH,
-        p.stereoImagerLowWidth);
-    cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_MID_WIDTH : PARAM_HP_STEREO_IMAGER_MID_WIDTH,
-        p.stereoImagerMidWidth);
-    cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_HIGH_WIDTH : PARAM_HP_STEREO_IMAGER_HIGH_WIDTH,
-        p.stereoImagerHighWidth);
-    cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_LOW_CROSSOVER
-              : PARAM_HP_STEREO_IMAGER_LOW_CROSSOVER,
-        p.stereoImagerLowCrossover);
-    cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_HIGH_CROSSOVER
-              : PARAM_HP_STEREO_IMAGER_HIGH_CROSSOVER,
-        p.stereoImagerHighCrossover);
+    if (VIPER_CHANGED(spectrumExtensionEnabled, spectrumExtensionExciter)) {
+        cmd(isSpk ? PARAM_SPK_SPECTRUM_EXTENSION_ENABLE
+                  : PARAM_HP_SPECTRUM_EXTENSION_ENABLE,
+            p.spectrumExtensionEnabled);
+        cmd(isSpk ? PARAM_SPK_SPECTRUM_EXTENSION_BARK : PARAM_HP_SPECTRUM_EXTENSION_BARK,
+            p.spectrumExtensionBark);
+        cmd(isSpk ? PARAM_SPK_SPECTRUM_EXTENSION_BARK_RECONSTRUCT
+                  : PARAM_HP_SPECTRUM_EXTENSION_BARK_RECONSTRUCT,
+            p.spectrumExtensionExciter);
+    }
 
-    cmd(isSpk ? PARAM_SPK_LUFS_ENABLE : PARAM_HP_LUFS_ENABLE, p.lufsEnabled);
-    cmd(isSpk ? PARAM_SPK_LUFS_TARGET : PARAM_HP_LUFS_TARGET, p.lufsTarget);
-    cmd(isSpk ? PARAM_SPK_LUFS_MAX_GAIN : PARAM_HP_LUFS_MAX_GAIN, p.lufsMaxGain);
-    cmd(isSpk ? PARAM_SPK_LUFS_SPEED : PARAM_HP_LUFS_SPEED, p.lufsSpeed);
+    if (VIPER_CHANGED(peqEnabled, peqTypes)) {
+        mEngine->parametricEQ.SetEnable(p.peqEnabled != 0);
+        mEngine->parametricEQ.SetBandCount(p.peqBandCount);
+        for (uint32_t i = 0; i < p.peqBandCount && i < 10; i++) {
+            mEngine->parametricEQ.SetBandTypeCode(i, p.peqTypes[i], p.peqFreqs[i], p.peqQs[i], p.peqGains[i]);
+        }
+    }
 
-    cmd(isSpk ? PARAM_SPK_PSYCHO_BASS_ENABLE : PARAM_HP_PSYCHO_BASS_ENABLE,
-        p.psychoBassEnabled);
-    cmd(isSpk ? PARAM_SPK_PSYCHO_BASS_CUTOFF : PARAM_HP_PSYCHO_BASS_CUTOFF,
-        p.psychoBassCutoff);
-    cmd(isSpk ? PARAM_SPK_PSYCHO_BASS_INTENSITY : PARAM_HP_PSYCHO_BASS_INTENSITY,
-        p.psychoBassIntensity);
-    cmd(isSpk ? PARAM_SPK_PSYCHO_BASS_HARMONIC_ORDER
-              : PARAM_HP_PSYCHO_BASS_HARMONIC_ORDER,
-        p.psychoBassHarmonicOrder);
-    cmd(isSpk ? PARAM_SPK_PSYCHO_BASS_ORIGINAL_LEVEL
-              : PARAM_HP_PSYCHO_BASS_ORIGINAL_LEVEL,
-        p.psychoBassOriginalLevel);
+    if (VIPER_CHANGED(convolutionEnabled, convolutionCrossChannel)) {
+        cmd(isSpk ? PARAM_SPK_CONVOLVER_ENABLE : PARAM_HP_CONVOLVER_ENABLE,
+            p.convolutionEnabled);
+        cmd(isSpk ? PARAM_SPK_CONVOLVER_CROSS_CHANNEL : PARAM_HP_CONVOLVER_CROSS_CHANNEL,
+            p.convolutionCrossChannel);
+    }
+
+    if (VIPER_CHANGED(convolverGainDb100, convolverGainDb100)) {
+        mEngine->SetConvolverGainDb(static_cast<float>(p.convolverGainDb100) / 100.0f);
+    }
+
+    if (VIPER_CHANGED(spectrumFftSize, spectrumFftSize) && p.spectrumFftSize >= 1024) {
+        mEngine->SetVisualizerFftSize(p.spectrumFftSize);
+    }
+
+    if (VIPER_CHANGED(monitorMode, monitorMode)) {
+        mEngine->SetMonitorMode(p.monitorMode);
+    }
+
+    if (VIPER_CHANGED(truePeakLimiterMode, outputDitherMode)) {
+        mEngine->SetTruePeakLimiterMode(p.truePeakLimiterMode != 0);
+        mEngine->SetOutputDitherMode(p.outputDitherMode);
+    }
+
+    if (VIPER_CHANGED(peqChannelModes, peqChannelModes)) {
+        for (uint32_t i = 0; i < 10; ++i) {
+            mEngine->parametricEQ.SetBandChannelMode(i, p.peqChannelModes[i]);
+        }
+    }
+
+    if (VIPER_CHANGED(loudnessMatchBypass, dryBypassActive)) {
+        mEngine->SetLoudnessMatchBypass(p.loudnessMatchBypass != 0, p.dryBypassActive != 0);
+    }
+
+    if (VIPER_CHANGED(fletcherMunsonEnabled, fletcherMunsonStrength)) {
+        mEngine->SetFletcherMunson(
+            p.fletcherMunsonEnabled != 0,
+            p.fletcherMunsonVolumePct,
+            p.fletcherMunsonStrength
+        );
+    }
+
+    if (VIPER_CHANGED(peqPhaseMode, peqPhaseMode)) {
+        mEngine->parametricEQ.SetPhaseMode(p.peqPhaseMode);
+    }
+
+    if (VIPER_CHANGED(bassMonoEnabled, bassMonoCutoffHz)) {
+        mEngine->SetBassMono(p.bassMonoEnabled != 0, p.bassMonoCutoffHz);
+    }
+
+    if (VIPER_CHANGED(dspChainOrder, dspChainOrder)) {
+        mEngine->SetDspChainOrder(p.dspChainOrder);
+    }
+
+    if (VIPER_CHANGED(eqSoloBandIndex, eqSoloBandIndex)) {
+        mEngine->SetEqSoloBandIndex(p.eqSoloBandIndex);
+    }
+
+    if (VIPER_CHANGED(signalGenMode, signalGenReplaceAudio)) {
+        mEngine->SetSignalGenerator(
+            p.signalGenMode,
+            p.signalGenFreqHz,
+            p.signalGenLevelDb,
+            p.signalGenReplaceAudio != 0
+        );
+    }
+
+    if (VIPER_CHANGED(peqProFlags, peqBandSlopes)) {
+        const bool proActive = (p.peqProFlags & 1u) != 0;
+        const bool autoGain = proActive && ((p.peqProFlags & 2u) != 0);
+        const bool invertCurve = proActive && ((p.peqProFlags & 4u) != 0);
+        const int32_t scalePct = proActive ? p.peqGainScalePct : 100;
+        const uint32_t enMask = proActive ? p.peqBandEnabledMask : 0x3FFu;
+        mEngine->parametricEQ.SetProMasteringOptions(scalePct, autoGain, invertCurve);
+        for (uint32_t i = 0; i < 10; ++i) {
+            mEngine->parametricEQ.SetBandEnabled(i, (enMask & (1u << i)) != 0);
+            mEngine->parametricEQ.SetBandSlope(i, proActive ? p.peqBandSlopes[i] : 0u);
+        }
+    }
+
+    if (VIPER_CHANGED(arbEqEnabled, liveprogEnabled)) {
+        cmd(PARAM_HP_ARB_EQ_ENABLE, p.arbEqEnabled);
+        cmd(PARAM_HP_LIVEPROG_ENABLE, p.liveprogEnabled);
+    }
+
+    if (VIPER_CHANGED(fieldSurroundEnabled, fieldSurroundDepth)) {
+        cmd(isSpk ? PARAM_SPK_FIELD_SURROUND_ENABLE : PARAM_HP_FIELD_SURROUND_ENABLE,
+            p.fieldSurroundEnabled);
+        cmd(isSpk ? PARAM_SPK_FIELD_SURROUND_WIDENING : PARAM_HP_FIELD_SURROUND_WIDENING,
+            p.fieldSurroundWidening);
+        cmd(isSpk ? PARAM_SPK_FIELD_SURROUND_MID_IMAGE
+                  : PARAM_HP_FIELD_SURROUND_MID_IMAGE,
+            p.fieldSurroundMidImage);
+        cmd(isSpk ? PARAM_SPK_FIELD_SURROUND_DEPTH : PARAM_HP_FIELD_SURROUND_DEPTH,
+            p.fieldSurroundDepth);
+    }
+
+    if (VIPER_CHANGED(diffSurroundEnabled, diffSurroundLpCutoff)) {
+        cmd(isSpk ? PARAM_SPK_DIFF_SURROUND_ENABLE : PARAM_HP_DIFF_SURROUND_ENABLE,
+            p.diffSurroundEnabled);
+        cmd(isSpk ? PARAM_SPK_DIFF_SURROUND_DELAY : PARAM_HP_DIFF_SURROUND_DELAY,
+            p.diffSurroundDelay);
+        cmd(isSpk ? PARAM_SPK_DIFF_SURROUND_REVERSE : PARAM_HP_DIFF_SURROUND_REVERSE,
+            p.diffSurroundReverse);
+        cmd(isSpk ? PARAM_SPK_DIFF_SURROUND_WET_DRY_MIX
+                  : PARAM_HP_DIFF_SURROUND_WET_DRY_MIX,
+            p.diffSurroundWetDryMix);
+        cmd(isSpk ? PARAM_SPK_DIFF_SURROUND_LP_CUTOFF : PARAM_HP_DIFF_SURROUND_LP_CUTOFF,
+            p.diffSurroundLpCutoff);
+    }
+
+    if (VIPER_CHANGED(vheEnabled, vheQuality)) {
+        cmd(isSpk ? PARAM_SPK_HEADPHONE_SURROUND_ENABLE
+                  : PARAM_HP_HEADPHONE_SURROUND_ENABLE,
+            p.vheEnabled);
+        cmd(isSpk ? PARAM_SPK_HEADPHONE_SURROUND_STRENGTH
+                  : PARAM_HP_HEADPHONE_SURROUND_STRENGTH,
+            p.vheQuality);
+    }
+
+    if (VIPER_CHANGED(reverberationEnabled, reverberationDrySignal)) {
+        cmd(isSpk ? PARAM_SPK_REVERB_ENABLE : PARAM_HP_REVERB_ENABLE,
+            p.reverberationEnabled);
+        cmd(isSpk ? PARAM_SPK_REVERB_ROOM_SIZE : PARAM_HP_REVERB_ROOM_SIZE,
+            p.reverberationRoomSize);
+        cmd(isSpk ? PARAM_SPK_REVERB_ROOM_WIDTH : PARAM_HP_REVERB_ROOM_WIDTH,
+            p.reverberationRoomWidth);
+        cmd(isSpk ? PARAM_SPK_REVERB_ROOM_DAMPENING : PARAM_HP_REVERB_ROOM_DAMPENING,
+            p.reverberationRoomDampening);
+        cmd(isSpk ? PARAM_SPK_REVERB_ROOM_WET_SIGNAL : PARAM_HP_REVERB_ROOM_WET_SIGNAL,
+            p.reverberationWetSignal);
+        cmd(isSpk ? PARAM_SPK_REVERB_ROOM_DRY_SIGNAL : PARAM_HP_REVERB_ROOM_DRY_SIGNAL,
+            p.reverberationDrySignal);
+    }
+
+    if (VIPER_CHANGED(dynamicSystemEnabled, dynamicSystemStrength)) {
+        cmd(isSpk ? PARAM_SPK_DYNAMIC_SYSTEM_ENABLE : PARAM_HP_DYNAMIC_SYSTEM_ENABLE,
+            p.dynamicSystemEnabled);
+        cmd(isSpk ? PARAM_SPK_DYNAMIC_SYSTEM_X_COEFFICIENTS
+                  : PARAM_HP_DYNAMIC_SYSTEM_X_COEFFICIENTS,
+            p.dynamicSystemXLow,
+            p.dynamicSystemXHigh);
+        cmd(isSpk ? PARAM_SPK_DYNAMIC_SYSTEM_Y_COEFFICIENTS
+                  : PARAM_HP_DYNAMIC_SYSTEM_Y_COEFFICIENTS,
+            p.dynamicSystemYLow,
+            p.dynamicSystemYHigh);
+        cmd(isSpk ? PARAM_SPK_DYNAMIC_SYSTEM_SIDE_GAIN
+                  : PARAM_HP_DYNAMIC_SYSTEM_SIDE_GAIN,
+            p.dynamicSystemSideGainLow,
+            p.dynamicSystemSideGainHigh);
+        cmd(isSpk ? PARAM_SPK_DYNAMIC_SYSTEM_STRENGTH : PARAM_HP_DYNAMIC_SYSTEM_STRENGTH,
+            p.dynamicSystemStrength);
+    }
+
+    if (VIPER_CHANGED(tubeSimulatorEnabled, tubeSimulatorEnabled)) {
+        cmd(isSpk ? PARAM_SPK_TUBE_SIMULATOR_ENABLE : PARAM_HP_TUBE_SIMULATOR_ENABLE,
+            p.tubeSimulatorEnabled);
+    }
+
+    if (VIPER_CHANGED(tubeSimulatorModel, tubeSimulatorMix)) {
+        cmd(isSpk ? PARAM_SPK_TUBE_SIMULATOR_TYPE : PARAM_HP_TUBE_SIMULATOR_TYPE,
+            p.tubeSimulatorModel);
+        cmd(isSpk ? PARAM_SPK_TUBE_SIMULATOR_DRIVE : PARAM_HP_TUBE_SIMULATOR_DRIVE,
+            p.tubeSimulatorDrive);
+        cmd(isSpk ? PARAM_SPK_TUBE_SIMULATOR_MIX : PARAM_HP_TUBE_SIMULATOR_MIX,
+            p.tubeSimulatorMix);
+    }
+
+    if (VIPER_CHANGED(viperBassEnabled, viperBassAntiPop)) {
+        cmd(isSpk ? PARAM_SPK_BASS_ENABLE : PARAM_HP_BASS_ENABLE, p.viperBassEnabled);
+        cmd(isSpk ? PARAM_SPK_BASS_MODE : PARAM_HP_BASS_MODE, p.viperBassMode);
+        cmd(isSpk ? PARAM_SPK_BASS_FREQUENCY : PARAM_HP_BASS_FREQUENCY,
+            p.viperBassFrequency);
+        cmd(isSpk ? PARAM_SPK_BASS_GAIN : PARAM_HP_BASS_GAIN, p.viperBassGain);
+        cmd(isSpk ? PARAM_SPK_BASS_ANTI_POP : PARAM_HP_BASS_ANTI_POP, p.viperBassAntiPop);
+    }
+
+    if (VIPER_CHANGED(viperBassMonoEnabled, viperBassMonoAntiPop)) {
+        cmd(isSpk ? PARAM_SPK_BASS_MONO_ENABLE : PARAM_HP_BASS_MONO_ENABLE,
+            p.viperBassMonoEnabled);
+        cmd(isSpk ? PARAM_SPK_BASS_MONO_MODE : PARAM_HP_BASS_MONO_MODE,
+            p.viperBassMonoMode);
+        cmd(isSpk ? PARAM_SPK_BASS_MONO_FREQUENCY : PARAM_HP_BASS_MONO_FREQUENCY,
+            p.viperBassMonoFrequency);
+        cmd(isSpk ? PARAM_SPK_BASS_MONO_GAIN : PARAM_HP_BASS_MONO_GAIN,
+            p.viperBassMonoGain);
+        cmd(isSpk ? PARAM_SPK_BASS_MONO_ANTI_POP : PARAM_HP_BASS_MONO_ANTI_POP,
+            p.viperBassMonoAntiPop);
+    }
+
+    if (VIPER_CHANGED(viperClarityEnabled, viperClarityGain)) {
+        cmd(isSpk ? PARAM_SPK_CLARITY_ENABLE : PARAM_HP_CLARITY_ENABLE,
+            p.viperClarityEnabled);
+        cmd(isSpk ? PARAM_SPK_CLARITY_MODE : PARAM_HP_CLARITY_MODE, p.viperClarityMode);
+        cmd(isSpk ? PARAM_SPK_CLARITY_GAIN : PARAM_HP_CLARITY_GAIN, p.viperClarityGain);
+    }
+
+    if (VIPER_CHANGED(cureEnabled, cureCrossfeedStrength)) {
+        cmd(isSpk ? PARAM_SPK_CURE_ENABLE : PARAM_HP_CURE_ENABLE, p.cureEnabled);
+        cmd(isSpk ? PARAM_SPK_CURE_STRENGTH : PARAM_HP_CURE_STRENGTH,
+            p.cureCrossfeedStrength);
+    }
+
+    if (VIPER_CHANGED(bs2bEnabled, bs2bFeed)) {
+        cmd(isSpk ? PARAM_SPK_BS2B_ENABLE : PARAM_HP_BS2B_ENABLE, p.bs2bEnabled);
+        cmd(isSpk ? PARAM_SPK_BS2B_FCUT : PARAM_HP_BS2B_FCUT, p.bs2bFcut);
+        cmd(isSpk ? PARAM_SPK_BS2B_FEED : PARAM_HP_BS2B_FEED, p.bs2bFeed);
+    }
+
+    if (VIPER_CHANGED(analogXEnabled, analogXMode)) {
+        cmd(isSpk ? PARAM_SPK_ANALOGX_ENABLE : PARAM_HP_ANALOGX_ENABLE, p.analogXEnabled);
+        cmd(isSpk ? PARAM_SPK_ANALOGX_MODE : PARAM_HP_ANALOGX_MODE, p.analogXMode);
+    }
+
+    if (VIPER_CHANGED(speakerCorrectionEnabled, speakerCorrectionEnabled)) {
+        cmd(PARAM_SPK_SPEAKER_CORRECTION_ENABLE, p.speakerCorrectionEnabled);
+    }
+
+    if (VIPER_CHANGED(mbcEnabled, mbcCrossovers)) {
+        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_ENABLE : PARAM_HP_MULTIBAND_COMP_ENABLE,
+            p.mbcEnabled);
+        // BAND_COUNT must go first: SetBandParameter drops bands >= bandCount
+        // and SetBandCount resets crossoverFreqs to defaults, so sending it
+        // last would discard bands 3-4 and custom crossovers on the first
+        // apply after start.
+        cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_COUNT
+                  : PARAM_HP_MULTIBAND_COMP_BAND_COUNT,
+            p.mbcBandCount);
+        for (int i = 0; i < 5; i++) {
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_ENABLE
+                      : PARAM_HP_MULTIBAND_COMP_BAND_ENABLE,
+                i,
+                p.mbcBandEnables[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_THRESHOLD
+                      : PARAM_HP_MULTIBAND_COMP_BAND_THRESHOLD,
+                i,
+                p.mbcThresholds[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_RATIO
+                      : PARAM_HP_MULTIBAND_COMP_BAND_RATIO,
+                i,
+                p.mbcRatios[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_KNEE
+                      : PARAM_HP_MULTIBAND_COMP_BAND_KNEE,
+                i,
+                p.mbcKnees[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_AUTO_GAIN
+                      : PARAM_HP_MULTIBAND_COMP_BAND_AUTO_GAIN,
+                i,
+                p.mbcAutoGains[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_GAIN
+                      : PARAM_HP_MULTIBAND_COMP_BAND_GAIN,
+                i,
+                p.mbcGains[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_AUTO_ATTACK
+                      : PARAM_HP_MULTIBAND_COMP_BAND_AUTO_ATTACK,
+                i,
+                p.mbcAutoAttacks[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_ATTACK
+                      : PARAM_HP_MULTIBAND_COMP_BAND_ATTACK,
+                i,
+                p.mbcAttacks[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_AUTO_RELEASE
+                      : PARAM_HP_MULTIBAND_COMP_BAND_AUTO_RELEASE,
+                i,
+                p.mbcAutoReleases[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_RELEASE
+                      : PARAM_HP_MULTIBAND_COMP_BAND_RELEASE,
+                i,
+                p.mbcReleases[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_AUTO_KNEE
+                      : PARAM_HP_MULTIBAND_COMP_BAND_AUTO_KNEE,
+                i,
+                p.mbcAutoKnees[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_KNEE_MULTI
+                      : PARAM_HP_MULTIBAND_COMP_BAND_KNEE_MULTI,
+                i,
+                p.mbcKneeMultis[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_MAX_ATTACK
+                      : PARAM_HP_MULTIBAND_COMP_BAND_MAX_ATTACK,
+                i,
+                p.mbcMaxAttacks[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_MAX_RELEASE
+                      : PARAM_HP_MULTIBAND_COMP_BAND_MAX_RELEASE,
+                i,
+                p.mbcMaxReleases[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_CREST
+                      : PARAM_HP_MULTIBAND_COMP_BAND_CREST,
+                i,
+                p.mbcCrests[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_ADAPT
+                      : PARAM_HP_MULTIBAND_COMP_BAND_ADAPT,
+                i,
+                p.mbcAdapts[i]);
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_BAND_NO_CLIP
+                      : PARAM_HP_MULTIBAND_COMP_BAND_NO_CLIP,
+                i,
+                p.mbcNoClips[i]);
+        }
+        for (int i = 0; i < 4; i++) {
+            cmd(isSpk ? PARAM_SPK_MULTIBAND_COMP_CROSSOVER_FREQ
+                      : PARAM_HP_MULTIBAND_COMP_CROSSOVER_FREQ,
+                i,
+                p.mbcCrossovers[i]);
+        }
+    }
+
+    if (VIPER_CHANGED(dynEqEnabled, dynEqFilterTypes)) {
+        cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_ENABLE : PARAM_HP_DYNAMIC_EQ_ENABLE,
+            p.dynEqEnabled);
+        // BAND_COUNT MUST be dispatched BEFORE per-band params so SetBandCount
+        // never wipes newly applied band settings.
+        cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_COUNT : PARAM_HP_DYNAMIC_EQ_BAND_COUNT,
+            p.dynEqBandCount);
+        for (uint32_t i = 0; i < p.dynEqBandCount && i < 8; i++) {
+            cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_FREQ : PARAM_HP_DYNAMIC_EQ_BAND_FREQ,
+                i,
+                p.dynEqFreqs[i]);
+            cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_Q : PARAM_HP_DYNAMIC_EQ_BAND_Q,
+                i,
+                p.dynEqQs[i]);
+            cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_GAIN : PARAM_HP_DYNAMIC_EQ_BAND_GAIN,
+                i,
+                p.dynEqGains[i]);
+            cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_THRESHOLD
+                      : PARAM_HP_DYNAMIC_EQ_BAND_THRESHOLD,
+                i,
+                p.dynEqThresholds[i]);
+            cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_ATTACK
+                      : PARAM_HP_DYNAMIC_EQ_BAND_ATTACK,
+                i,
+                p.dynEqAttacks[i]);
+            cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_RELEASE
+                      : PARAM_HP_DYNAMIC_EQ_BAND_RELEASE,
+                i,
+                p.dynEqReleases[i]);
+            cmd(isSpk ? PARAM_SPK_DYNAMIC_EQ_BAND_FILTER_TYPE
+                      : PARAM_HP_DYNAMIC_EQ_BAND_FILTER_TYPE,
+                i,
+                p.dynEqFilterTypes[i]);
+        }
+    }
+
+    if (VIPER_CHANGED(stereoImagerEnabled, stereoImagerHighCrossover)) {
+        cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_ENABLE : PARAM_HP_STEREO_IMAGER_ENABLE,
+            p.stereoImagerEnabled);
+        cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_LOW_WIDTH : PARAM_HP_STEREO_IMAGER_LOW_WIDTH,
+            p.stereoImagerLowWidth);
+        cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_MID_WIDTH : PARAM_HP_STEREO_IMAGER_MID_WIDTH,
+            p.stereoImagerMidWidth);
+        cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_HIGH_WIDTH
+                  : PARAM_HP_STEREO_IMAGER_HIGH_WIDTH,
+            p.stereoImagerHighWidth);
+        cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_LOW_CROSSOVER
+                  : PARAM_HP_STEREO_IMAGER_LOW_CROSSOVER,
+            p.stereoImagerLowCrossover);
+        cmd(isSpk ? PARAM_SPK_STEREO_IMAGER_HIGH_CROSSOVER
+                  : PARAM_HP_STEREO_IMAGER_HIGH_CROSSOVER,
+            p.stereoImagerHighCrossover);
+    }
+
+    if (VIPER_CHANGED(lufsEnabled, lufsSpeed)) {
+        cmd(isSpk ? PARAM_SPK_LUFS_ENABLE : PARAM_HP_LUFS_ENABLE, p.lufsEnabled);
+        cmd(isSpk ? PARAM_SPK_LUFS_TARGET : PARAM_HP_LUFS_TARGET, p.lufsTarget);
+        cmd(isSpk ? PARAM_SPK_LUFS_MAX_GAIN : PARAM_HP_LUFS_MAX_GAIN, p.lufsMaxGain);
+        cmd(isSpk ? PARAM_SPK_LUFS_SPEED : PARAM_HP_LUFS_SPEED, p.lufsSpeed);
+    }
+
+    if (VIPER_CHANGED(psychoBassEnabled, psychoBassOriginalLevel)) {
+        cmd(isSpk ? PARAM_SPK_PSYCHO_BASS_ENABLE : PARAM_HP_PSYCHO_BASS_ENABLE,
+            p.psychoBassEnabled);
+        cmd(isSpk ? PARAM_SPK_PSYCHO_BASS_CUTOFF : PARAM_HP_PSYCHO_BASS_CUTOFF,
+            p.psychoBassCutoff);
+        cmd(isSpk ? PARAM_SPK_PSYCHO_BASS_INTENSITY : PARAM_HP_PSYCHO_BASS_INTENSITY,
+            p.psychoBassIntensity);
+        cmd(isSpk ? PARAM_SPK_PSYCHO_BASS_HARMONIC_ORDER
+                  : PARAM_HP_PSYCHO_BASS_HARMONIC_ORDER,
+            p.psychoBassHarmonicOrder);
+        cmd(isSpk ? PARAM_SPK_PSYCHO_BASS_ORIGINAL_LEVEL
+                  : PARAM_HP_PSYCHO_BASS_ORIGINAL_LEVEL,
+            p.psychoBassOriginalLevel);
+    }
+
+#undef VIPER_CHANGED
+
+    // Commit the diff baseline only after every changed group was dispatched.
+    mLastApplied = p;
+    mHaveLastApplied = true;
 }

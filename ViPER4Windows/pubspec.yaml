@@ -1,7 +1,7 @@
 name: viper4windows
 description: ViPER4Windows Audio Effects
 publish_to: "none"
-version: 1.0.0
+version: 2.0.2
 
 environment:
   sdk: ">=3.11.0 <4.0.0"
@@ -11,13 +11,22 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  fluent_ui: 4.15.1
+  fluent_ui: ^4.16.1
   ffi: 2.2.0
-  window_manager: 0.5.1
+  path: ^1.9.0
+  window_manager: ^0.5.1
   system_tray: 2.0.3
   provider: 6.1.5+1
   file_picker: 11.0.0
+  win32: ^5.15.0
+  system_theme: ^3.2.0
+  http: ^1.6.0
+  path_provider: ^2.1.5
+  flutter_volume_controller: ^2.0.1
 
+  cupertino_ui: any
+  material_ui: any
+  intl: any
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -28,6 +37,10 @@ flutter:
   uses-material-design: true
   assets:
     - assets/app_icon.ico
+    - assets/DDCData.json
+    - assets/VDCIndex.txt
+    - assets/liveprog/
+    - assets/irs/
   fonts:
     - family: Inter
       fonts:

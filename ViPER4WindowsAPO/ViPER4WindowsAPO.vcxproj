@@ -46,7 +46,7 @@
 
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
-      <PreprocessorDefinitions>NDEBUG;_WINDOWS;_USRDLL;_USE_MATH_DEFINES;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_WINDOWS;_USRDLL;_USE_MATH_DEFINES;CUSTOM_CMD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>
         $(ProjectDir)..\ViPERDSP;$(ProjectDir)..\ViPERDSP\viper;$(ProjectDir)..\ViPERDSP\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
@@ -71,7 +71,7 @@
 
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
-      <PreprocessorDefinitions>_DEBUG;_WINDOWS;_USRDLL;_USE_MATH_DEFINES;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_WINDOWS;_USRDLL;_USE_MATH_DEFINES;CUSTOM_CMD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>
         $(ProjectDir)..\ViPERDSP;$(ProjectDir)..\ViPERDSP\viper;$(ProjectDir)..\ViPERDSP\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
@@ -97,6 +97,12 @@
     <ClCompile Include="..\ViPERDSP\viper\effects\*.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\utils\*.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\utils\pffft.c" />
+    <ClCompile Include="..\ViPERDSP\viper\effects\jdsp\ArbFIRGen.cpp" />
+    <ClCompile Include="..\ViPERDSP\viper\effects\jdsp\generalProg.cpp" />
+    <ClCompile Include="..\ViPERDSP\viper\effects\eel\*.c" />
+    <ClCompile Include="..\ViPERDSP\viper\effects\eel\numericSys\**\*.c">
+      <ObjectFileName>$(IntDir)numericSys\</ObjectFileName>
+    </ClCompile>
   </ItemGroup>
 
   <ItemGroup>

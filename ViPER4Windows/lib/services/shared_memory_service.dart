@@ -63,12 +63,39 @@ typedef _CreateEventWDart =
       Pointer<Utf16> lpName,
     );
 
+typedef _OpenFileMappingW =
+    IntPtr Function(
+      Uint32 dwDesiredAccess,
+      Int32 bInheritHandle,
+      Pointer<Utf16> lpName,
+    );
+typedef _OpenFileMappingWDart =
+    int Function(
+      int dwDesiredAccess,
+      int bInheritHandle,
+      Pointer<Utf16> lpName,
+    );
+
+typedef _OpenEventW =
+    IntPtr Function(
+      Uint32 dwDesiredAccess,
+      Int32 bInheritHandle,
+      Pointer<Utf16> lpName,
+    );
+typedef _OpenEventWDart =
+    int Function(
+      int dwDesiredAccess,
+      int bInheritHandle,
+      Pointer<Utf16> lpName,
+    );
+
 typedef _SetEvent = Int32 Function(IntPtr hEvent);
 typedef _SetEventDart = int Function(int hEvent);
 
 const _invalidHandle = -1;
 const _pageReadWrite = 0x04;
 const _fileMapReadWrite = 0x0006; // FILE_MAP_READ | FILE_MAP_WRITE
+const _eventModifySync = 0x00100002; // SYNCHRONIZE | EVENT_MODIFY_STATE
 const _shmSize = 4096;
 
 final _log = AppLogger('SHM');
@@ -79,22 +106,29 @@ class SharedMemoryService {
 
   late final DynamicLibrary _kernel32;
   late final _CreateFileMappingWDart _createFileMapping;
+  late final _OpenFileMappingWDart _openFileMapping;
   late final _MapViewOfFileDart _mapViewOfFile;
   late final _UnmapViewOfFileDart _unmapViewOfFile;
   late final _CloseHandleDart _closeHandle;
   late final _CreateEventWDart _createEvent;
+  late final _OpenEventWDart _openEvent;
   late final _SetEventDart _setEvent;
 
   int _hMap = 0;
   Pointer? _pView;
   int _hEvent = 0;
   Pointer? _pSD;
+  bool _loggedOpenFail = false;
 
   SharedMemoryService() {
     _kernel32 = DynamicLibrary.open('kernel32.dll');
     _createFileMapping = _kernel32
         .lookupFunction<_CreateFileMappingW, _CreateFileMappingWDart>(
           'CreateFileMappingW',
+        );
+    _openFileMapping = _kernel32
+        .lookupFunction<_OpenFileMappingW, _OpenFileMappingWDart>(
+          'OpenFileMappingW',
         );
     _mapViewOfFile = _kernel32
         .lookupFunction<_MapViewOfFile, _MapViewOfFileDart>('MapViewOfFile');
@@ -108,27 +142,42 @@ class SharedMemoryService {
     _createEvent = _kernel32.lookupFunction<_CreateEventW, _CreateEventWDart>(
       'CreateEventW',
     );
+    _openEvent = _kernel32.lookupFunction<_OpenEventW, _OpenEventWDart>(
+      'OpenEventW',
+    );
     _setEvent = _kernel32.lookupFunction<_SetEvent, _SetEventDart>('SetEvent');
   }
 
   void open() {
+    if (_pView != null && _pView != nullptr) return;
+
     final (sa, pSD) = buildSecurityAttributes();
     _pSD = pSD;
     final saPtr = sa != null ? sa.cast<Never>() : nullptr;
 
     final shmNamePtr = _shmName.toNativeUtf16();
-    _hMap = _createFileMapping(
-      _invalidHandle,
-      saPtr,
-      _pageReadWrite,
-      0,
-      _shmSize,
-      shmNamePtr,
-    );
+    // Standard users cannot create Global\ objects, so always try opening an
+    // existing mapping created by audiodg.exe first, then fall back to create.
+    _hMap = _openFileMapping(_fileMapReadWrite, 0, shmNamePtr);
+    if (_hMap == 0) {
+      _hMap = _createFileMapping(
+        _invalidHandle,
+        saPtr,
+        _pageReadWrite,
+        0,
+        _shmSize,
+        shmNamePtr,
+      );
+    }
     calloc.free(shmNamePtr);
 
     if (_hMap == 0) {
-      _log.error('CreateFileMapping failed for $_shmName');
+      if (!_loggedOpenFail) {
+        _loggedOpenFail = true;
+        _log.warning(
+          'Waiting for APO to create $_shmName (standard user cannot create Global\\ mapping before audio starts)',
+        );
+      }
       freeSecurityAttributes(sa, _pSD);
       return;
     }
@@ -143,25 +192,51 @@ class SharedMemoryService {
     }
 
     final eventNamePtr = _eventName.toNativeUtf16();
-    _hEvent = _createEvent(saPtr, 0, 0, eventNamePtr);
+    _hEvent = _openEvent(_eventModifySync, 0, eventNamePtr);
+    if (_hEvent == 0) {
+      _hEvent = _createEvent(saPtr, 0, 0, eventNamePtr);
+    }
     calloc.free(eventNamePtr);
 
     freeSecurityAttributes(sa, _pSD);
+    _loggedOpenFail = false;
     _log.info('Opened: $_shmName');
   }
 
   void writeParams(ByteData data) {
-    if (_pView == null || _pView == nullptr) return;
+    if (_pView == null || _pView == nullptr) {
+      open();
+      if (_pView == null || _pView == nullptr) return;
+    }
 
     final src = data.buffer.asUint8List();
     final dst = _pView!.cast<Uint8>();
     final writeLen = SharedParamsLayout.uiWriteSize;
+    final extStart = SharedParamsLayout.extWriteStart;
+    final totalLen = SharedParamsLayout.totalSize;
 
+    // Seqlock write order: mark the block as in-progress by writing the
+    // sequence number as 0 (a sentinel the serializer never produces -
+    // _sequence starts at 1) BEFORE touching the payload, so the APO can
+    // reject a copy taken mid-write, then publish the real sequence last.
+    for (
+      var i = SharedParamsLayout.sequenceNumber;
+      i < SharedParamsLayout.sequenceNumber + 4 && i < writeLen;
+      i++
+    ) {
+      dst[i] = 0;
+    }
+    // Copy main UI params [0..1144), skipping sequenceNumber [4..8).
     for (var i = 0; i < writeLen && i < src.length; i++) {
       if (i >= SharedParamsLayout.sequenceNumber &&
           i < SharedParamsLayout.sequenceNumber + 4) {
         continue;
       }
+      dst[i] = src[i];
+    }
+    // Skip APO-owned status block [1144..1204), then copy appended UI params
+    // [1204..totalSize) (BS2B crossfeed + QuadricTube controls).
+    for (var i = extStart; i < totalLen && i < src.length; i++) {
       dst[i] = src[i];
     }
     for (
@@ -180,7 +255,10 @@ class SharedMemoryService {
   ({int sampleRate, int processedFrames, String version, String arch})
   readApoStatus() {
     if (_pView == null || _pView == nullptr) {
-      return (sampleRate: 0, processedFrames: 0, version: '', arch: '');
+      open();
+      if (_pView == null || _pView == nullptr) {
+        return (sampleRate: 0, processedFrames: 0, version: '', arch: '');
+      }
     }
 
     final bytes = _pView!.cast<Uint8>();

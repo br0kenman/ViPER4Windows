@@ -1,13 +1,5 @@
 {
   "@@locale": "en",
-  "appTitle": "ViPER4Windows",
-  "navOutput": "Output",
-  "navEqualizer": "Equalizer",
-  "navTone": "Tone",
-  "navSpatial": "Spatial",
-  "navDynamics": "Dynamics",
-  "navPresets": "Presets",
-  "navDriverStatus": "Driver Status",
   "master": "Master",
   "headphone": "Headphone",
   "speaker": "Speaker",
@@ -44,7 +36,6 @@
       }
     }
   },
-  "pageMasterLimiter": "Master Limiter",
   "outputGain": "Output Gain",
   "outputPan": "Output Pan",
   "panCenter": "Center",
@@ -74,11 +65,8 @@
   "importConvolverKernel": "Import Convolver Kernel",
   "crossChannel": "Cross Channel",
   "speakerOptimization": "Speaker Optimization",
-  "pageEqualizer": "Equalizer",
-  "firEqualizer": "FIR Equalizer",
   "bands": "Bands",
   "resetToFlat": "Reset to Flat",
-  "saveEqPreset": "Save EQ Preset",
   "pageTone": "Tone",
   "viperBass": "ViPER Bass",
   "bassNatural": "Natural",
@@ -110,7 +98,6 @@
   "drySignal": "Dry Signal",
   "auditorySystemProtection": "Auditory System Protection",
 
-  "pageDynamics": "Dynamics",
   "dynamicSystem": "Dynamic System",
   "xLowFreq": "X Low Freq",
   "xHighFreq": "X High Freq",
@@ -136,10 +123,7 @@
   "adapt": "Adapt",
   "noClip": "No Clip",
   "pagePresets": "Presets",
-  "saveCurrentSettings": "Save Current Settings",
   "selectPreset": "Select preset...",
-  "loadManage": "Load / Manage",
-  "importPreset": "Import Preset",
   "presetLoadedTo": "Loaded \"{name}\" to {target}",
   "@presetLoadedTo": {
     "placeholders": {
@@ -194,13 +178,13 @@
   },
   "statusApoIdle": "APO connected, idle",
   "statusApoNotFound": "APO not found",
-  "navDevices": "Devices",
   "devicesTitle": "Devices",
   "deviceLabelType": "Type",
   "deviceLabelId": "Device ID",
   "deviceLabelLastUsed": "Last Used",
 
   "deviceRenameTitle": "Rename Device",
+  "presetRenameTitle": "Rename Preset",
   "deviceRenameHint": "Device name",
   "deviceNoDevices": "No saved devices",
 
@@ -211,8 +195,6 @@
   "crossover": "Crossover",
   "bandEnabled": "Enable",
   "dynamicEq": "Dynamic EQ",
-  "targetGain": "Target Gain",
-  "addBand": "Add Band",
   "deleteBandTitle": "Delete Band",
   "deleteBandContent": "Delete band {band}?",
   "@deleteBandContent": {
@@ -240,7 +222,6 @@
   "speedMedium": "Medium",
   "speedFast": "Fast",
   "filterType": "Filter",
-  "peak": "Peak",
   "lowShelf": "Low Shelf",
   "highShelf": "High Shelf",
 

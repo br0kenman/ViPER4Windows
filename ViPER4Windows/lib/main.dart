@@ -1,5 +1,7 @@
 import 'dart:ffi' hide Size;
 import 'dart:io';
+import 'dart:async';
+import 'dart:ui';
 
 import 'package:ffi/ffi.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -8,9 +10,23 @@ import 'package:viper4windows/app.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/file_logger.dart';
-import 'package:viper4windows/services/settings_service.dart';
 import 'package:viper4windows/services/shared_memory_service.dart';
+import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/widgets/visualizer_prefs.dart';
 import 'package:window_manager/window_manager.dart';
+
+void _writeCrashLog(String error, StackTrace? stack) {
+  try {
+    final appData = Platform.environment['APPDATA'];
+    if (appData != null) {
+      final logFile = File('$appData\\ViPER4Windows\\flutter_crash.txt');
+      logFile.parent.createSync(recursive: true);
+      logFile.writeAsStringSync('${DateTime.now()}\n$error\n$stack\n\n', mode: FileMode.append);
+    }
+  } catch (e) {
+    // Ignore
+  }
+}
 
 typedef _CreateMutexW =
     IntPtr Function(
@@ -48,44 +64,70 @@ final _log = AppLogger('Main');
 
 late final bool isAutoStart;
 
-void main(List<String> args) async {
-  WidgetsFlutterBinding.ensureInitialized();
-  isAutoStart = args.contains('--autostart');
-  _log.info('App starting, args=$args, autostart=$isAutoStart');
+void main(List<String> args) {
+  FlutterError.onError = (details) {
+    _writeCrashLog(details.exceptionAsString(), details.stack);
+    FlutterError.presentError(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    _writeCrashLog(error.toString(), stack);
+    return true;
+  };
 
-  if (!_acquireSingleInstanceLock()) {
-    _log.warning('Another instance running, exiting');
-    exit(0);
-  }
-  _log.info('Single instance lock acquired');
+  runZonedGuarded(() async {
+    try {
+      WidgetsFlutterBinding.ensureInitialized();
+      isAutoStart = args.contains('--autostart');
+      _log.info('App starting, args=$args, autostart=$isAutoStart');
 
-  await windowManager.ensureInitialized();
-  const windowOptions = WindowOptions(
-    size: Size(1100, 720),
-    minimumSize: Size(1100, 720),
-    center: true,
-    title: 'ViPER4Windows',
-  );
-  if (!isAutoStart) {
-    windowManager.waitUntilReadyToShow(windowOptions, () async {
-      await windowManager.show();
-      await windowManager.focus();
-    });
-  }
+      if (!_acquireSingleInstanceLock()) {
+        _log.warning('Another instance running, exiting');
+        exit(0);
+      }
 
-  final shm = SharedMemoryService();
-  final settings = SettingsService();
-  final viperState = ViperState(shm: shm, settings: settings);
+      await windowManager.ensureInitialized();
+      const windowOptions = WindowOptions(
+        size: Size(1100, 720),
+        minimumSize: Size(800, 600),
+        center: true,
+        title: 'ViPER4Windows',
+        backgroundColor: Colors.transparent,
+      );
+      if (!isAutoStart) {
+        windowManager.waitUntilReadyToShow(windowOptions, () async {
+          await windowManager.show();
+          await windowManager.focus();
+        });
+      }
 
-  await viperState.loadSettings();
-  _log.info('Settings loaded, launching UI');
+      final shm = SharedMemoryService();
+      // Theme-aware settings: re-stamps 'themeId' into every full-map save so
+      // ViperState.saveSettings() cannot drop the persisted theme choice.
+      final settings = ThemeAwareSettingsService();
+      await ThemeController.instance.init(settings);
+      VisualizerPrefs.instance.bindSettingsService(settings);
+      final viperState = ViperState(
+        shm: shm,
+        settings: settings,
+        initialUiVisible: !isAutoStart,
+      );
 
-  ApoRegistrationService().ensureProtectedAudioDGDisabled();
+      await viperState.init();
+      await viperState.loadSettings();
+      _log.info('Settings loaded, launching UI');
 
-  runApp(
-    ChangeNotifierProvider<ViperState>(
-      create: (_) => viperState,
-      child: const ViperApp(),
-    ),
-  );
+      ApoRegistrationService().ensureProtectedAudioDGDisabled();
+
+      runApp(
+        ChangeNotifierProvider<ViperState>(
+          create: (_) => viperState,
+          child: const ViperApp(),
+        ),
+      );
+    } catch (e, stack) {
+      _log.error('Synchronous crash in main: $e\n$stack');
+    }
+  }, (error, stack) {
+    _log.error('Asynchronous crash (runZonedGuarded): $error\n$stack');
+  });
 }

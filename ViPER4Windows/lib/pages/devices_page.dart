@@ -4,6 +4,9 @@ import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/models/device_settings.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/widgets/rack_grid.dart';
+import 'package:viper4windows/widgets/studio_pressable.dart';
 
 class DevicesPage extends StatefulWidget {
   const DevicesPage({super.key});
@@ -39,6 +42,7 @@ class _DevicesPageState extends State<DevicesPage> {
     final l = S.of(context)!;
     showDialog(
       context: context,
+      barrierDismissible: true,
       builder: (ctx) => ContentDialog(
         constraints: const BoxConstraints(maxWidth: 360, maxHeight: 200),
         title: Text(l.deviceRenameTitle),
@@ -61,31 +65,53 @@ class _DevicesPageState extends State<DevicesPage> {
           ),
         ],
       ),
-    );
+    ).whenComplete(controller.dispose);
   }
 
   @override
   Widget build(BuildContext context) {
+    ViperThemeScope.of(context);
     final state = context.watch<ViperState>();
     final l = S.of(context)!;
     final devices = state.deviceList;
 
     return ScaffoldPage.scrollable(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       children: [
-        Text(
-          l.devicesTitle,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.accent,
-          ),
+        StudioPageHeader(
+          title: l.devicesTitle,
+          subtitle:
+              'Per-endpoint audio profiles automatically switched when changing DACs or outputs',
         ),
-        const SizedBox(height: 16),
         if (devices.isEmpty)
-          Text(
-            l.deviceNoDevices,
-            style: const TextStyle(fontSize: 13, color: AppColors.disabledText),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: AppColors.cardBackground,
+              borderRadius: BorderRadius.circular(2.5),
+              border: Border.all(color: AppColors.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  l.deviceNoDevices,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.enabledText,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Profiles are saved automatically whenever Windows switches to a connected DAC, headset, or speaker endpoint.',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: AppColors.subtitleText,
+                  ),
+                ),
+              ],
+            ),
           )
         else
           for (final device in devices) _buildDeviceRow(state, device, l),
@@ -103,145 +129,143 @@ class _DevicesPageState extends State<DevicesPage> {
         deviceId == DeviceInfo.defaultSpeaker ||
         deviceId == DeviceInfo.defaultWired;
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: isActive
-              ? AppColors.accent.withValues(alpha: 0.3)
-              : AppColors.cardBorder,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: FluentTheme(
+        data: FluentTheme.of(context).copyWith(
+          cardColor: AppColors.cardBackground,
         ),
-      ),
-      child: Expander(
-        initiallyExpanded: false,
-        header: Row(
-          children: [
-            if (isActive)
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: const Color(0xFF00E676),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF00E676).withValues(alpha: 0.5),
-                      blurRadius: 4,
-                      spreadRadius: 1,
+        child: Expander(
+          initiallyExpanded: false,
+          headerShape: (_) => RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(2.5),
+            side: BorderSide(color: AppColors.hairline),
+          ),
+          contentShape: (_) => RoundedRectangleBorder(
+            borderRadius: const BorderRadius.vertical(
+              bottom: Radius.circular(2.5),
+            ),
+            side: BorderSide(color: AppColors.hairline),
+          ),
+          header: Row(
+            children: [
+              if (isActive)
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AppColors.meterGreen,
+                  ),
+                )
+              else
+                const SizedBox(width: 8),
+              const SizedBox(width: 10),
+              Icon(
+                isHeadphone ? FluentIcons.headset : FluentIcons.volume2,
+                size: 16,
+                color: AppColors.subtitleText,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      deviceName,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.enabledText,
+                      ),
+                    ),
+                    if (!isActive)
+                      Text(
+                        _formatTimeAgo(lastConnected),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: AppColors.subtitleText,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          content: Padding(
+            padding: const EdgeInsets.only(left: 28),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _infoRow(
+                  l.deviceLabelType,
+                  isHeadphone ? l.headphone : l.speaker,
+                ),
+                _infoRow(l.deviceLabelId, deviceId),
+                _infoRow(
+                  l.deviceLabelLastUsed,
+                  isActive ? '-' : _formatDate(lastConnected),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 14,
+                  runSpacing: 6,
+                  children: [
+                    _actionButton(
+                      icon: FluentIcons.download,
+                      label: l.load,
+                      onPressed: () {
+                        state.loadDevicePreset(deviceId);
+                        displayInfoBar(
+                          context,
+                          builder: (ctx, close) => InfoBar(
+                            title: Text('${l.load}: $deviceName'),
+                            severity: InfoBarSeverity.success,
+                            action: IconButton(
+                              icon: const Icon(FluentIcons.clear),
+                              onPressed: close,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    _actionButton(
+                      icon: FluentIcons.sync,
+                      label: l.update,
+                      onPressed: () {
+                        state.saveDevicePreset(deviceId);
+                        displayInfoBar(
+                          context,
+                          builder: (ctx, close) => InfoBar(
+                            title: Text('${l.update}: $deviceName'),
+                            severity: InfoBarSeverity.success,
+                            action: IconButton(
+                              icon: const Icon(FluentIcons.clear),
+                              onPressed: close,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    _actionButton(
+                      icon: FluentIcons.edit,
+                      label: l.deviceRenameTitle,
+                      onPressed: () =>
+                          _showRenameDialog(state, deviceId, deviceName),
+                    ),
+                    _actionButton(
+                      icon: FluentIcons.delete,
+                      label: l.delete,
+                      onPressed: (isActive || isBuiltIn)
+                          ? null
+                          : () {
+                              state.deleteDevice(deviceId);
+                            },
                     ),
                   ],
                 ),
-              )
-            else
-              const SizedBox(width: 8),
-            const SizedBox(width: 10),
-            Icon(
-              isHeadphone ? FluentIcons.headset : FluentIcons.volume2,
-              size: 16,
-              color: AppColors.subtitleText,
+              ],
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    deviceName,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: AppColors.enabledText,
-                    ),
-                  ),
-                  if (!isActive)
-                    Text(
-                      _formatTimeAgo(lastConnected),
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: AppColors.disabledText,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        content: Padding(
-          padding: const EdgeInsets.only(left: 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _infoRow(
-                l.deviceLabelType,
-                isHeadphone ? l.headphone : l.speaker,
-              ),
-              _infoRow(l.deviceLabelId, deviceId),
-              _infoRow(
-                l.deviceLabelLastUsed,
-                isActive ? '-' : _formatDate(lastConnected),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  _actionButton(
-                    icon: FluentIcons.download,
-                    label: l.load,
-                    onPressed: () {
-                      state.loadDevicePreset(deviceId);
-                      displayInfoBar(
-                        context,
-                        builder: (ctx, close) => InfoBar(
-                          title: Text('${l.load}: $deviceName'),
-                          severity: InfoBarSeverity.success,
-                          action: IconButton(
-                            icon: const Icon(FluentIcons.clear),
-                            onPressed: close,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 16),
-                  _actionButton(
-                    icon: FluentIcons.sync,
-                    label: l.update,
-                    onPressed: () {
-                      state.saveDevicePreset(deviceId);
-                      displayInfoBar(
-                        context,
-                        builder: (ctx, close) => InfoBar(
-                          title: Text('${l.update}: $deviceName'),
-                          severity: InfoBarSeverity.success,
-                          action: IconButton(
-                            icon: const Icon(FluentIcons.clear),
-                            onPressed: close,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 16),
-                  _actionButton(
-                    icon: FluentIcons.edit,
-                    label: l.deviceRenameTitle,
-                    onPressed: () =>
-                        _showRenameDialog(state, deviceId, deviceName),
-                  ),
-                  const SizedBox(width: 16),
-                  _actionButton(
-                    icon: FluentIcons.delete,
-                    label: l.delete,
-                    onPressed: (isActive || isBuiltIn)
-                        ? null
-                        : () {
-                            state.deleteDevice(deviceId);
-                          },
-                  ),
-                ],
-              ),
-            ],
           ),
         ),
       ),
@@ -254,21 +278,29 @@ class _DevicesPageState extends State<DevicesPage> {
     VoidCallback? onPressed,
   }) {
     final enabled = onPressed != null;
-    return GestureDetector(
-      onTap: onPressed,
-      child: MouseRegion(
-        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+    return StudioPressable(
+      onPressed: onPressed,
+      semanticLabel: label,
+      focusBorderRadius: BorderRadius.circular(2.5),
+      builder: (_, hovered, _, _) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: BoxDecoration(
+          color: enabled && hovered
+              ? AppColors.surfaceElevated
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(2.5),
+        ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               icon,
-              size: 14,
+              size: 13,
               color: icon == FluentIcons.delete
-                  ? (enabled ? const Color(0xFFCF6679) : AppColors.disabledText)
-                  : (enabled ? AppColors.accent : AppColors.disabledText),
+                  ? (enabled ? AppColors.danger : AppColors.disabledText)
+                  : (enabled ? AppColors.accentText : AppColors.disabledText),
             ),
-            const SizedBox(width: 4),
+            const SizedBox(width: 5),
             Text(
               label,
               style: TextStyle(
@@ -291,19 +323,13 @@ class _DevicesPageState extends State<DevicesPage> {
             width: 80,
             child: Text(
               label,
-              style: const TextStyle(
-                fontSize: 11,
-                color: AppColors.subtitleText,
-              ),
+              style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
             ),
           ),
           Flexible(
             child: Text(
               value,
-              style: const TextStyle(
-                fontSize: 11,
-                color: AppColors.enabledText,
-              ),
+              style: TextStyle(fontSize: 11, color: AppColors.enabledText),
               overflow: TextOverflow.ellipsis,
             ),
           ),

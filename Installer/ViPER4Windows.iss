@@ -1,5 +1,5 @@
 #define MyAppName "ViPER4Windows"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "2.0.2"
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
 
@@ -7,23 +7,35 @@
 AppId={{D7E3A1B2-5F4C-4D8E-9A6B-3C2D1E0F4A5B}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+AppPublisherURL=https://github.com/ViPER4Windows
+AppSupportURL=https://github.com/ViPER4Windows
+AppUpdatesURL=https://github.com/ViPER4Windows
+VersionInfoVersion=2.0.2.0
+VersionInfoProductVersion=2.0.2.0
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoProductName={#MyAppName}
+VersionInfoDescription=ViPER4Windows Audio Mastering Workstation Setup
+VersionInfoCopyright=Copyright (C) ViPER4Windows Contributors
+VersionInfoOriginalFileName=ViPER4Windows_Setup.exe
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=..\build\installer
 OutputBaseFilename=ViPER4Windows_Setup
 SetupIconFile=..\ViPER4Windows\assets\app_icon.ico
-Compression=lzma2/ultra64
-SolidCompression=yes
+Compression=zip/9
+SolidCompression=no
 WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 MinVersion=10.0.17763
 AppMutex=Global\ViPER4Windows_SingleInstance
-CloseApplications=force
+CloseApplications=yes
 RestartApplications=no
 AlwaysRestart=yes
 
@@ -35,10 +47,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\ViPER4Windows\build\windows\x64\runner\Release\flutter_windows.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\ViPER4Windows\build\windows\x64\runner\Release\screen_retriever_windows_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\ViPER4Windows\build\windows\x64\runner\Release\system_tray_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\ViPER4Windows\build\windows\x64\runner\Release\window_manager_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\ViPER4Windows\build\windows\x64\runner\Release\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ViPER4WindowsAPO\build\Release\ViPER4WindowsAPO.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 
@@ -46,21 +55,143 @@ Source: "..\ViPER4WindowsAPO\build\Release\ViPER4WindowsAPO.dll"; DestDir: "{app
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
-[Run]
-Filename: "{sys}\shutdown.exe"; Parameters: "/r /t 10 /c ""ViPER4Windows has been installed. Rebooting in 10 seconds to load the audio driver."""; Description: "Reboot now (required for audio driver)"; Flags: postinstall skipifsilent nowait
-
 [Messages]
-FinishedLabel=Setup has finished installing [name] on your computer.%n%nA reboot is required for the audio driver to load properly.
+FinishedLabel=Setup has finished installing [name] on your computer.%n%nA reboot is recommended for the audio driver to load cleanly on all endpoints.
 
 [Code]
 const
   ViperClsid = '{B5A2C3D4-E6F7-4A8B-9C0D-1E2F3A4B5C6D}';
+  SC_MANAGER_CONNECT = $0001;
+  SERVICE_QUERY_STATUS = $0004;
+  SERVICE_START = $0010;
+  SERVICE_STOP = $0020;
+  SERVICE_CONTROL_STOP = $00000001;
+  SERVICE_STOPPED = $00000001;
+  SERVICE_RUNNING = $00000004;
+
+type
+  TServiceStatus = record
+    dwServiceType: DWORD;
+    dwCurrentState: DWORD;
+    dwControlsAccepted: DWORD;
+    dwWin32ExitCode: DWORD;
+    dwServiceSpecificExitCode: DWORD;
+    dwCheckPoint: DWORD;
+    dwWaitHint: DWORD;
+  end;
+
+function OpenSCManager(lpMachineName: DWORD; lpDatabaseName: string; dwDesiredAccess: DWORD): THandle;
+  external 'OpenSCManagerW@advapi32.dll stdcall';
+function OpenService(hSCManager: THandle; lpServiceName: string; dwDesiredAccess: DWORD): THandle;
+  external 'OpenServiceW@advapi32.dll stdcall';
+function ControlService(hService: THandle; dwControl: DWORD; var lpServiceStatus: TServiceStatus): Integer;
+  external 'ControlService@advapi32.dll stdcall';
+function StartService(hService: THandle; dwNumServiceArgs: DWORD; lpServiceArgVectors: DWORD): Integer;
+  external 'StartServiceW@advapi32.dll stdcall';
+function QueryServiceStatus(hService: THandle; var lpServiceStatus: TServiceStatus): Integer;
+  external 'QueryServiceStatus@advapi32.dll stdcall';
+function CloseServiceHandle(hSCObject: THandle): Integer;
+  external 'CloseServiceHandle@advapi32.dll stdcall';
+
+var
+  AudioServiceStopped: Boolean;
+
+procedure StopAudioService();
+var
+  hSCM, hSvc: THandle;
+  Status: TServiceStatus;
+  WaitTicks: Integer;
+begin
+  hSCM := OpenSCManager(0, 'ServicesActive', SC_MANAGER_CONNECT);
+  if hSCM = 0 then
+    Exit;
+  try
+    hSvc := OpenService(hSCM, 'Audiosrv', SERVICE_STOP or SERVICE_QUERY_STATUS);
+    if hSvc = 0 then
+      Exit;
+    try
+      if ControlService(hSvc, SERVICE_CONTROL_STOP, Status) <> 0 then
+        AudioServiceStopped := True;
+      WaitTicks := 0;
+      while WaitTicks < 10 do
+      begin
+        Sleep(500);
+        if (QueryServiceStatus(hSvc, Status) <> 0) and (Status.dwCurrentState = SERVICE_STOPPED) then
+        begin
+          AudioServiceStopped := True;
+          Break;
+        end;
+        WaitTicks := WaitTicks + 1;
+      end;
+      // Allow audiodg.exe to finish unloading ViPER4WindowsAPO.dll before file copy.
+      Sleep(1000);
+    finally
+      CloseServiceHandle(hSvc);
+    end;
+  finally
+    CloseServiceHandle(hSCM);
+  end;
+end;
+
+procedure StartAudioService();
+var
+  hSCM, hSvc: THandle;
+  Status: TServiceStatus;
+  WaitTicks: Integer;
+begin
+  hSCM := OpenSCManager(0, 'ServicesActive', SC_MANAGER_CONNECT);
+  if hSCM = 0 then
+    Exit;
+  try
+    hSvc := OpenService(hSCM, 'Audiosrv', SERVICE_START or SERVICE_QUERY_STATUS);
+    if hSvc = 0 then
+      Exit;
+    try
+      StartService(hSvc, 0, 0);
+      WaitTicks := 0;
+      while WaitTicks < 10 do
+      begin
+        Sleep(300);
+        if (QueryServiceStatus(hSvc, Status) <> 0) and (Status.dwCurrentState = SERVICE_RUNNING) then
+        begin
+          AudioServiceStopped := False;
+          Break;
+        end;
+        WaitTicks := WaitTicks + 1;
+      end;
+    finally
+      CloseServiceHandle(hSvc);
+    end;
+  finally
+    CloseServiceHandle(hSCM);
+  end;
+end;
+
+procedure CleanupInnoTempFiles();
+var
+  FindRec: TFindRec;
+  AppDir: String;
+begin
+  AppDir := ExpandConstant('{app}');
+  if FindFirst(AppDir + '\is-*.tmp', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+          DeleteFile(AppDir + '\' + FindRec.Name);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  ResultCode: Integer;
 begin
-  Exec('taskkill', '/f /im ViPER4Windows.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // Stop Windows Audio service via official SCM API so audiodg.exe releases ViPER4WindowsAPO.dll.
+  StopAudioService();
+  // Clean up any leftover Inno temp files from earlier locked installs natively.
+  CleanupInnoTempFiles();
   Result := '';
 end;
 
@@ -100,92 +231,82 @@ begin
   RegWriteDWordValue(HKLM, AudioPath, 'DisableProtectedAudioDG', 1);
 end;
 
+procedure RestoreOrDeleteStringProp(const FxSubKey, PropName, BackupKey, BackupName: String);
+var
+  CurVal, OrigVal: String;
+begin
+  if RegQueryStringValue(HKLM, FxSubKey, PropName, CurVal) and
+     (CompareText(CurVal, ViperClsid) = 0) then
+  begin
+    if (BackupName <> '') and
+       RegQueryStringValue(HKLM, BackupKey, BackupName, OrigVal) and
+       (OrigVal <> '') then
+      RegWriteStringValue(HKLM, FxSubKey, PropName, OrigVal)
+    else
+      RegDeleteValue(HKLM, FxSubKey, PropName);
+  end;
+end;
+
+procedure RestoreOrDeleteMultiProp(const FxSubKey, PropName, BackupKey, BackupName: String);
+var
+  CurVal, OrigVal: String;
+  HasValue: Boolean;
+begin
+  HasValue := RegQueryMultiStringValue(HKLM, FxSubKey, PropName, CurVal);
+  if not HasValue then
+    HasValue := RegQueryStringValue(HKLM, FxSubKey, PropName, CurVal);
+
+  if HasValue and (Pos(Uppercase(ViperClsid), Uppercase(CurVal)) > 0) then
+  begin
+    if (BackupName <> '') and
+       RegQueryStringValue(HKLM, BackupKey, BackupName, OrigVal) and
+       (OrigVal <> '') then
+    begin
+      StringChangeEx(OrigVal, '|', #0, True);
+      RegWriteMultiStringValue(HKLM, FxSubKey, PropName, OrigVal);
+    end
+    else
+      RegDeleteValue(HKLM, FxSubKey, PropName);
+  end;
+end;
+
+procedure UnregisterEndpointsNative();
+var
+  RenderRoot, ViperRegPath, EpId, FxSubKey: String;
+  Endpoints: TArrayOfString;
+  I: Integer;
+begin
+  RenderRoot := 'SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render';
+  ViperRegPath := 'SOFTWARE\ViPER4Windows';
+
+  if RegGetSubkeyNames(HKLM, RenderRoot, Endpoints) then
+  begin
+    for I := 0 to GetArrayLength(Endpoints) - 1 do
+    begin
+      EpId := Endpoints[I];
+      FxSubKey := RenderRoot + '\' + EpId + '\FxProperties';
+      if RegKeyExists(HKLM, FxSubKey) then
+      begin
+        RestoreOrDeleteStringProp(FxSubKey, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5', ViperRegPath, 'OrigSFX_' + EpId);
+        RestoreOrDeleteStringProp(FxSubKey, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6', ViperRegPath, 'OrigMFX_' + EpId);
+        RestoreOrDeleteMultiProp(FxSubKey, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13', ViperRegPath, '');
+        RestoreOrDeleteMultiProp(FxSubKey, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14', ViperRegPath, 'OrigCompMFX_' + EpId);
+        RestoreOrDeleteMultiProp(FxSubKey, '{d3993a3f-99c2-4402-b5ec-a92a0367664b},6', ViperRegPath, 'OrigSFXNew_' + EpId);
+        RestoreOrDeleteMultiProp(FxSubKey, '{d3993a3f-99c2-4402-b5ec-a92a0367664b},7', ViperRegPath, 'OrigMFXNew_' + EpId);
+      end;
+    end;
+  end;
+
+  if RegKeyExists(HKLM, ViperRegPath) then
+    RegDeleteKeyIncludingSubkeys(HKLM, ViperRegPath);
+end;
+
 procedure UnregisterAPODriver();
 var
-  ApoRegPath, ScriptPath: String;
-  ResultCode: Integer;
+  ApoRegPath: String;
 begin
-  // Kill app if running
-  Exec('taskkill', '/f /im ViPER4Windows.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
-  // Unregister ViPER from ALL audio endpoints via PowerShell
-  ScriptPath := ExpandConstant('{tmp}\viper_unreg.ps1');
-  SaveStringToFile(ScriptPath,
-    '$viperClsid = "{B5A2C3D4-E6F7-4A8B-9C0D-1E2F3A4B5C6D}"' + #13#10 +
-    '$viperRegPath = "HKLM:\SOFTWARE\ViPER4Windows"' + #13#10 +
-    '$renderPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"' + #13#10 +
-    'foreach ($ep in Get-ChildItem $renderPath -ErrorAction SilentlyContinue) {' + #13#10 +
-    '    $fxPath = "$($ep.PSPath)\FxProperties"' + #13#10 +
-    '    if (-not (Test-Path $fxPath)) { continue }' + #13#10 +
-    '    $epId = $ep.PSChildName' + #13#10 +
-    '    try {' + #13#10 +
-    '        $fxRegPath = "SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\$epId\FxProperties"' + #13#10 +
-    '        $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($fxRegPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::TakeOwnership)' + #13#10 +
-    '        if ($key) {' + #13#10 +
-    '            $acl = $key.GetAccessControl()' + #13#10 +
-    '            $adminSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")' + #13#10 +
-    '            $acl.SetOwner($adminSid)' + #13#10 +
-    '            $key.SetAccessControl($acl)' + #13#10 +
-    '            $key.Close()' + #13#10 +
-    '        }' + #13#10 +
-    '        $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($fxRegPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::ChangePermissions)' + #13#10 +
-    '        if ($key) {' + #13#10 +
-    '            $acl = $key.GetAccessControl()' + #13#10 +
-    '            $systemSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")' + #13#10 +
-    '            $adminSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")' + #13#10 +
-    '            $rule1 = New-Object System.Security.AccessControl.RegistryAccessRule($systemSid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")' + #13#10 +
-    '            $rule2 = New-Object System.Security.AccessControl.RegistryAccessRule($adminSid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")' + #13#10 +
-    '            $acl.AddAccessRule($rule1)' + #13#10 +
-    '            $acl.AddAccessRule($rule2)' + #13#10 +
-    '            $key.SetAccessControl($acl)' + #13#10 +
-    '            $key.Close()' + #13#10 +
-    '        }' + #13#10 +
-    '    } catch {}' + #13#10 +
-    '    $origSFX = $null; $origComp = $null; $origSfxNew = $null; $origMfxNew = $null' + #13#10 +
-    '    if (Test-Path $viperRegPath) {' + #13#10 +
-    '        $vprops = Get-ItemProperty -Path $viperRegPath -ErrorAction SilentlyContinue' + #13#10 +
-    '        $origSFX = $vprops."OrigSFX_$epId"' + #13#10 +
-    '        $origComp = $vprops."OrigCompMFX_$epId"' + #13#10 +
-    '        $origSfxNew = $vprops."OrigSFXNew_$epId"' + #13#10 +
-    '        $origMfxNew = $vprops."OrigMFXNew_$epId"' + #13#10 +
-    '    }' + #13#10 +
-    '    $curSFX = (Get-ItemProperty -Path $fxPath -ErrorAction SilentlyContinue)."{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5"' + #13#10 +
-    '    if ($curSFX -eq $viperClsid) {' + #13#10 +
-    '        if ($origSFX) { Set-ItemProperty -Path $fxPath -Name "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5" -Value $origSFX -Type String -Force }' + #13#10 +
-    '        else { Remove-ItemProperty -Path $fxPath -Name "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5" -Force -ErrorAction SilentlyContinue }' + #13#10 +
-    '    }' + #13#10 +
-    '    $curComp13 = (Get-ItemProperty -Path $fxPath -ErrorAction SilentlyContinue)."{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13"' + #13#10 +
-    '    if ($curComp13 -eq $viperClsid) { Remove-ItemProperty -Path $fxPath -Name "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13" -Force -ErrorAction SilentlyContinue }' + #13#10 +
-    '    $curComp14 = (Get-ItemProperty -Path $fxPath -ErrorAction SilentlyContinue)."{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14"' + #13#10 +
-    '    if ($curComp14 -eq $viperClsid) {' + #13#10 +
-    '        if ($origComp) { Set-ItemProperty -Path $fxPath -Name "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14" -Value $origComp -Type String -Force }' + #13#10 +
-    '        else { Remove-ItemProperty -Path $fxPath -Name "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14" -Force -ErrorAction SilentlyContinue }' + #13#10 +
-    '    }' + #13#10 +
-    '    $fxProps = Get-ItemProperty -Path $fxPath -ErrorAction SilentlyContinue' + #13#10 +
-    '    $curSfxNew = $fxProps."{d3993a3f-99c2-4402-b5ec-a92a0367664b},6"' + #13#10 +
-    '    $sfxHasViper = ($curSfxNew -is [array] -and $curSfxNew -contains $viperClsid) -or ($curSfxNew -eq $viperClsid)' + #13#10 +
-    '    if ($sfxHasViper) {' + #13#10 +
-    '        if ($origSfxNew) { $restored = $origSfxNew -split "\|"; Set-ItemProperty -Path $fxPath -Name "{d3993a3f-99c2-4402-b5ec-a92a0367664b},6" -Value $restored -Type MultiString -Force }' + #13#10 +
-    '        else { Remove-ItemProperty -Path $fxPath -Name "{d3993a3f-99c2-4402-b5ec-a92a0367664b},6" -Force -ErrorAction SilentlyContinue }' + #13#10 +
-    '    }' + #13#10 +
-    '    $curMfxNew = $fxProps."{d3993a3f-99c2-4402-b5ec-a92a0367664b},7"' + #13#10 +
-    '    $mfxHasViper = ($curMfxNew -is [array] -and $curMfxNew -contains $viperClsid) -or ($curMfxNew -eq $viperClsid)' + #13#10 +
-    '    if ($mfxHasViper) {' + #13#10 +
-    '        if ($origMfxNew) { $restored = $origMfxNew -split "\|"; Set-ItemProperty -Path $fxPath -Name "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7" -Value $restored -Type MultiString -Force }' + #13#10 +
-    '        else { Remove-ItemProperty -Path $fxPath -Name "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7" -Force -ErrorAction SilentlyContinue }' + #13#10 +
-    '    }' + #13#10 +
-    '    if (Test-Path $viperRegPath) {' + #13#10 +
-    '        Remove-ItemProperty -Path $viperRegPath -Name "OrigSFX_$epId" -Force -ErrorAction SilentlyContinue' + #13#10 +
-    '        Remove-ItemProperty -Path $viperRegPath -Name "OrigCompMFX_$epId" -Force -ErrorAction SilentlyContinue' + #13#10 +
-    '        Remove-ItemProperty -Path $viperRegPath -Name "OrigSFXNew_$epId" -Force -ErrorAction SilentlyContinue' + #13#10 +
-    '        Remove-ItemProperty -Path $viperRegPath -Name "OrigMFXNew_$epId" -Force -ErrorAction SilentlyContinue' + #13#10 +
-    '    }' + #13#10 +
-    '}' + #13#10 +
-    'if (Test-Path $viperRegPath) { Remove-Item $viperRegPath -Force -ErrorAction SilentlyContinue }' + #13#10,
-    False);
-  Exec('powershell', '-NoProfile -ExecutionPolicy Bypass -File "' + ScriptPath + '"',
-       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  DeleteFile(ScriptPath);
+  // Restore FxProperties natively via Inno Setup registry API (no temp PowerShell script).
+  UnregisterEndpointsNative();
 
   // Remove COM CLSID registration
   ApoRegPath := 'SOFTWARE\Classes\CLSID\' + ViperClsid;
@@ -205,23 +326,33 @@ begin
   // Remove DisableProtectedAudioDG
   RegDeleteValue(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Audio', 'DisableProtectedAudioDG');
 
-  // sc.exe is non-interactive; net.exe prompts for confirmation when stopping
-  // services with running dependents, which deadlocks under SW_HIDE.
-  Exec('sc', 'stop Audiosrv', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(2000);
-  Exec('sc', 'start Audiosrv', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // Restart Windows Audio service via official Win32 SCM API.
+  StopAudioService();
+  StartAudioService();
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     RegisterAPODriver();
+    // Restart Windows Audio so audiodg.exe loads the new v2.0.2 APO DLL immediately.
+    StartAudioService();
+  end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  // Safety net: if setup aborted after stopping Audiosrv, restore audio service cleanly.
+  if AudioServiceStopped then
+    StartAudioService();
 end;
 
 procedure RemoveAutostartShortcut();
 var
   StartupVbs: String;
 begin
+  RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'ViPER4Windows');
   StartupVbs := ExpandConstant('{userappdata}\Microsoft\Windows\Start Menu\Programs\Startup\ViPER4Windows.vbs');
   if FileExists(StartupVbs) then
     DeleteFile(StartupVbs);
@@ -280,7 +411,13 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usPostUninstall then begin
+  if CurUninstallStep = usUninstall then
+  begin
+    // Stop Windows Audio before file deletion so ViPER4WindowsAPO.dll is released cleanly.
+    StopAudioService();
+  end
+  else if CurUninstallStep = usPostUninstall then
+  begin
     UnregisterAPODriver();
     RemoveAutostartShortcut();
     if RemoveUserDataChosen then

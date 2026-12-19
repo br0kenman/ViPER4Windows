@@ -1,0 +1,387 @@
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:provider/provider.dart';
+import 'package:viper4windows/models/viper_state.dart';
+import 'package:viper4windows/services/device_detection_service.dart';
+import 'package:viper4windows/services/shared_stats_service.dart';
+import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/widgets/glass_card.dart';
+import 'package:viper4windows/widgets/locked_text_width.dart';
+import 'package:viper4windows/widgets/studio_pressable.dart';
+
+/// Deterministic, factual Windows WASAPI / APO audio pipeline telemetry for any
+/// active render endpoint (wired DAC, analog, HDMI/Optical, or Bluetooth).
+class AudioPipelineSnapshot {
+  final bool active;
+  final int effectiveSampleRate;
+  final int validBits;
+  final int containerBits;
+  final int channels;
+  final double nominalPcmKbps;
+  final double quantumMs;
+  final double dspMs;
+
+  const AudioPipelineSnapshot({
+    required this.active,
+    required this.effectiveSampleRate,
+    required this.validBits,
+    required this.containerBits,
+    required this.channels,
+    required this.nominalPcmKbps,
+    required this.quantumMs,
+    required this.dspMs,
+  });
+
+  static AudioPipelineSnapshot compute(
+    WiredDeviceInfo info,
+    SharedStats stats,
+    int apoSampleRate,
+  ) {
+    final sr = stats.streamSampleRate > 0
+        ? stats.streamSampleRate
+        : (apoSampleRate > 0 ? apoSampleRate : info.sampleRate);
+    final validBits = info.validBits > 0 ? info.validBits : 32;
+    final containerBits =
+        info.containerBits > 0 ? info.containerBits : validBits;
+    final ch = info.channels > 0
+        ? info.channels
+        : (stats.streamChannels > 0 ? stats.streamChannels : 2);
+    final active = stats.isStreamActive && sr > 0;
+    final nominalPcmKbps = sr > 0 ? (sr * validBits * ch / 1000.0) : 0.0;
+    final qFrames = stats.blockFrames > 0
+        ? stats.blockFrames
+        : stats.streamMaxFrames;
+    final quantumMs = (sr > 0 && qFrames > 0) ? (qFrames * 1000.0 / sr) : 0.0;
+    final dspMs = stats.cpuMicroseconds.isFinite
+        ? (stats.cpuMicroseconds / 1000.0).clamp(0.0, 999.0)
+        : 0.0;
+
+    return AudioPipelineSnapshot(
+      active: active,
+      effectiveSampleRate: sr,
+      validBits: validBits,
+      containerBits: containerBits,
+      channels: ch,
+      nominalPcmKbps: nominalPcmKbps,
+      quantumMs: quantumMs,
+      dspMs: dspMs,
+    );
+  }
+}
+
+String formatKbps(double kbps, {bool decimals = false}) {
+  if (!kbps.isFinite || kbps <= 0.05) return '0 kbps';
+  final rounded = decimals ? kbps.toStringAsFixed(1) : kbps.round().toString();
+  final parts = rounded.split('.');
+  final intPart = parts[0];
+  final buf = StringBuffer();
+  for (int i = 0; i < intPart.length; i++) {
+    final posFromRight = intPart.length - i;
+    if (i > 0 && posFromRight % 3 == 0) buf.write(',');
+    buf.write(intPart[i]);
+  }
+  if (parts.length > 1) {
+    buf.write('.');
+    buf.write(parts[1]);
+  }
+  return '$buf kbps';
+}
+
+String formatSampleRateKhz(int hz) {
+  if (hz <= 0) return '--';
+  final khz = hz / 1000.0;
+  if (hz % 1000 == 0) return '${khz.toInt()} kHz';
+  return '${khz.toStringAsFixed(1)} kHz';
+}
+
+String formatPipelineFlags(SharedStats stats, double quantumMs) {
+  final flags = <String>[];
+  if (stats.isStreamActive) flags.add('ACTIVE');
+  if (stats.isInPlace) flags.add('INPLACE');
+  if (stats.isFloat32Mix) flags.add('FLOAT32_MIX');
+  if (stats.isDeepBuffer) {
+    flags.add('DEEP_BUFFER');
+  } else if (stats.isLowLatency) {
+    flags.add('LOW_LATENCY');
+  } else if (stats.isStdBuffer || (stats.streamFlags != 0 && quantumMs > 0)) {
+    flags.add('STD_BUFFER');
+  }
+  if (stats.isMasterBypass) flags.add('BYPASS');
+  if (flags.isEmpty) flags.add('IDLE');
+  return flags.join(' | ');
+}
+
+/// Compact header badge showing the real Windows PCM format and sample rate.
+/// Works for both wired and wireless endpoints; clicking opens Driver Status.
+class AudioPipelineHeaderBadge extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const AudioPipelineHeaderBadge({super.key, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    ViperThemeScope.of(context);
+    final info = context.select<ViperState, WiredDeviceInfo>(
+      (s) => s.wiredDeviceInfo,
+    );
+    final apoSr = context.select<ViperState, int>((s) => s.apoSampleRate);
+    final active = context.select<ViperState, bool>(
+      (s) => s.apoConnected && s.apoProcessing,
+    );
+    final sr = apoSr > 0 ? apoSr : info.sampleRate;
+    if (sr <= 0 && info.name.isEmpty) return const SizedBox.shrink();
+
+    final bits = info.validBits > 0 ? info.validBits : 32;
+    final ch = info.channels > 0 ? info.channels : 2;
+    final kbps = sr > 0 ? (sr * bits * ch / 1000.0) : 0.0;
+    final srShort = sr >= 1000
+        ? '${(sr / 1000.0).toStringAsFixed(sr % 1000 == 0 ? 0 : 1)}k'
+        : '--';
+    final text = kbps > 0
+        ? '${bits}b/$srShort · ${formatKbps(kbps)}'
+        : '${bits}b/$srShort';
+    final tip = info.name.isNotEmpty
+        ? '${info.name} (${info.busLabel}): $text. Click for Driver & Pipeline Status'
+        : 'Audio Pipeline: $text. Click for Driver & Pipeline Status';
+
+    return StudioPressable(
+      key: const ValueKey('header_pipeline_badge'),
+      onPressed: onTap,
+      tooltip: tip,
+      semanticLabel: 'Audio Pipeline $text',
+      focusBorderRadius: BorderRadius.circular(2.5),
+      builder: (_, hovered, pressed, _) => Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: pressed || hovered
+              ? AppColors.surfaceElevated
+              : AppColors.recessedSurface,
+          borderRadius: BorderRadius.circular(2.5),
+          border: Border.all(
+            color: hovered ? AppColors.hairlineHover : AppColors.hairline,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: active ? AppColors.meterGreen : AppColors.subtitleText,
+              ),
+            ),
+            const SizedBox(width: 6),
+            LockedTextWidth(
+              sizerSamples: const ['32b/192.0k · 18,432 kbps'],
+              style: const TextStyle(
+                fontFamily: 'Consolas',
+                fontSize: 9.8,
+                fontWeight: FontWeight.w600,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+              child: Text(
+                text,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontFamily: 'Consolas',
+                  fontSize: 9.8,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: AppColors.enabledText,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Factual Active Audio Pipeline card displayed on Driver Status.
+/// Supports every active Windows render endpoint (Wired USB/Analog/HDMI/Optical
+/// and Wireless/Bluetooth) with real WASAPI format and APO DSP telemetry.
+class AudioPipelineCard extends StatelessWidget {
+  final WiredDeviceInfo? deviceInfoOverride;
+
+  const AudioPipelineCard({super.key, this.deviceInfoOverride});
+
+  @override
+  Widget build(BuildContext context) {
+    ViperThemeScope.of(context);
+    final state = context.watch<ViperState>();
+    final info = deviceInfoOverride ?? state.wiredDeviceInfo;
+    final tickerActive = TickerMode.valuesOf(context).enabled;
+
+    Widget buildBody(SharedStats stats) {
+      final snap = AudioPipelineSnapshot.compute(
+        info,
+        stats,
+        state.apoSampleRate,
+      );
+      final deviceLabel = info.name.isNotEmpty
+          ? info.name
+          : (state.currentDeviceName.isNotEmpty
+                ? state.currentDeviceName
+                : 'Default Render Endpoint');
+      final transportLabel = (info.id.isNotEmpty || info.name.isNotEmpty)
+          ? info.busLabel
+          : 'WASAPI Shared Mix';
+      final formatLabel = info.isFloat
+          ? '${snap.validBits}-bit IEEE Float'
+          : (snap.containerBits > snap.validBits
+                ? '${snap.validBits}-bit PCM (${snap.containerBits}-bit container)'
+                : '${snap.validBits}-bit PCM');
+      final chLabel = switch (snap.channels) {
+        1 => 'Mono (1 ch)',
+        2 => 'Stereo (2 ch)',
+        6 => '5.1 Surround (6 ch)',
+        8 => '7.1 Surround (8 ch)',
+        _ => '${snap.channels} Channels',
+      };
+      final quantumText = snap.quantumMs > 0
+          ? '${snap.quantumMs.toStringAsFixed(1)} ms (${stats.blockFrames > 0 ? stats.blockFrames : stats.streamMaxFrames} frames)'
+          : 'Idle';
+      final dspText = snap.active
+          ? '${snap.dspMs.toStringAsFixed(2)} ms / block'
+          : 'Idle';
+      final flagsText = formatPipelineFlags(stats, snap.quantumMs);
+
+      return GlassCard(
+        key: const ValueKey('audio_pipeline_card'),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: snap.active
+                        ? AppColors.meterGreen
+                        : (state.apoConnected
+                              ? AppColors.meterAmber
+                              : AppColors.meterRed),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Active Audio Pipeline',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.enabledText,
+                    ),
+                  ),
+                ),
+                Text(
+                  snap.active ? 'STREAMING' : 'IDLE',
+                  style: TextStyle(
+                    fontFamily: 'Consolas',
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: snap.active
+                        ? AppColors.success
+                        : AppColors.subtitleText,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '$deviceLabel ($transportLabel)',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppColors.accentText,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Container(height: 1, color: AppColors.divider),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 24,
+              runSpacing: 10,
+              children: [
+                _metricCell('Sample Rate', formatSampleRateKhz(snap.effectiveSampleRate)),
+                _metricCell('Format', formatLabel),
+                _metricCell('Channels', chLabel),
+                _metricCell('Nominal PCM Rate', formatKbps(snap.nominalPcmKbps)),
+                _metricCell('Buffer Quantum', quantumText),
+                _metricCell('APO DSP Time', dspText),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppColors.recessedSurface,
+                borderRadius: BorderRadius.circular(2.5),
+                border: Border.all(color: AppColors.hairline),
+              ),
+              child: Text(
+                'PIPELINE FLAGS: $flagsText',
+                style: TextStyle(
+                  fontFamily: 'Consolas',
+                  fontSize: 10,
+                  color: AppColors.subtitleText,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (!tickerActive) {
+      return buildBody(state.statsNotifier.value);
+    }
+    return ValueListenableBuilder<SharedStats>(
+      valueListenable: state.statsNotifier,
+      builder: (_, stats, _) => buildBody(stats),
+    );
+  }
+
+  Widget _metricCell(String label, String value) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 140),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: AppColors.subtitleText,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: TextStyle(
+              fontFamily: 'Consolas',
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: AppColors.enabledText,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

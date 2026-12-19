@@ -1,0 +1,41 @@
+desc: Real-Time Hilbert Frequency Shifter (EEL_VM e914b46)
+author: ViPER4Windows (EEL_VM e914b46)
+tags: modulation frequency-shifter hilbert sines
+
+shiftHz:5<-250,250,0.5>Frequency Shift (Hz)
+stereoSpread:0<-20,20,0.5>Right Channel Offset (Hz)
+wetMix:50<0,100,1>Wet Mix (%)
+
+@init
+hilL = 0;
+szHilL = iirHilbertInit(hilL, 12, 0.05);
+hilR = hilL + szHilL;
+szHilR = iirHilbertInit(hilR, 12, 0.05);
+
+oscL = hilR + szHilR;
+szOscL = SineSInit(oscL, shiftHz, srate);
+oscR = oscL + szOscL;
+szOscR = SineSInit(oscR, shiftHz + stereoSpread, srate);
+
+bufL = oscR + szOscR;
+bufR = bufL + 2;
+csL = bufR + 2;
+csR = csL + 2;
+
+wet = wetMix * 0.01;
+dry = 1.0 - wet;
+
+@sample
+inL = spl0;
+inR = spl1;
+
+iirHilbertProcess(hilL, inL, bufL);
+iirHilbertProcess(hilR, inR, bufR);
+SineSProcessCplx(oscL, csL);
+SineSProcessCplx(oscR, csR);
+
+shL = csL[0] * bufL[0] - csL[1] * bufL[1];
+shR = csR[0] * bufR[0] - csR[1] * bufR[1];
+
+spl0 = dry * inL + wet * shL;
+spl1 = dry * inR + wet * shR;
