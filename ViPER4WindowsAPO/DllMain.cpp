@@ -27,14 +27,22 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
 }
 
 STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv) {
+#ifdef _DEBUG
     ViPERLog(
         "[ViPER] DllGetClassObject clsid.Data1=0x%08X riid.Data1=0x%08X\n",
         rclsid.Data1,
         riid.Data1
     );
+#endif
 
     HRESULT hr = _Module.DllGetClassObject(rclsid, riid, ppv);
-    ViPERLog("[ViPER] DllGetClassObject hr=0x%08X\n", hr);
+    if (FAILED(hr)) {
+        ViPERLog(
+            "[ViPER] DllGetClassObject failed clsid.Data1=0x%08X hr=0x%08X\n",
+            rclsid.Data1,
+            hr
+        );
+    }
     return hr;
 }
 

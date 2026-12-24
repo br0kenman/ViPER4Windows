@@ -5,6 +5,7 @@ import 'dart:ui' as ui show Image, PointMode;
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/widgets/visualizer_prefs.dart';
 
 /// Zero-leak TextPainter cache & ephemeral renderer for 30 fps CustomPainters.
@@ -1262,7 +1263,7 @@ class SpectrumPainter extends CustomPainter {
     final double hudAvailW = plotRight - plotLeft;
     if (hudAvailW < 110.0) return;
 
-    final dbStr = '${peakDb >= 0 ? "+" : ""}${peakDb.toStringAsFixed(1)} dB';
+    final dbStr = formatSignedDb(peakDb);
     final hzStr = VizMath.formatFreq(peakFreqHz);
     final String fullLabel = '$dbStr  •  $hzStr  •  $peakNote';
     final String compactNote = peakNote.split(' ').first;
@@ -5340,7 +5341,7 @@ class LimiterScopePainter extends CustomPainter {
           );
     final grStr = latest.gainDeltaDb < -0.05
         ? 'GR ${latest.gainDeltaDb.toStringAsFixed(1)} dB'
-        : 'Δ ${latest.gainDeltaDb >= 0 ? "+" : ""}${latest.gainDeltaDb.toStringAsFixed(1)} dB';
+        : 'Δ ${formatSignedDb(latest.gainDeltaDb)}';
     final hud =
         'IN ${latest.inPeakDb.toStringAsFixed(1)}  •  OUT ${latest.outPeakDb.toStringAsFixed(1)} dB  •  $grStr  •  CEIL ${ceilingDb.toStringAsFixed(1)} dB';
 
@@ -5634,7 +5635,7 @@ class DeltaTransferPainter extends CustomPainter {
           Paint()..color = dAt >= 0 ? const Color(0xFF22C55E) : const Color(0xFFEF4444),
         );
         final hStr =
-            '${VizMath.formatFreq(hzAt)} • ${VizMath.freqToNote(hzAt)} • Δ ${dAt >= 0 ? "+" : ""}${dAt.toStringAsFixed(1)} dB';
+            '${VizMath.formatFreq(hzAt)} • ${VizMath.freqToNote(hzAt)} • Δ ${formatSignedDb(dAt)}';
         _VizText.drawDynamic(
           canvas,
           hStr,
@@ -5667,7 +5668,7 @@ class DeltaTransferPainter extends CustomPainter {
     // 4. Top-right Peak Boost / Cut HUD
     final boostTxt = maxBoostDb > 0.2
         ? '+${maxBoostDb.toStringAsFixed(1)} dB @ ${VizMath.formatFreq(maxBoostHz)}'
-        : '+0.0 dB';
+        : '0.0 dB';
     final cutTxt = maxCutDb < -0.2
         ? '${maxCutDb.toStringAsFixed(1)} dB @ ${VizMath.formatFreq(maxCutHz)}'
         : '0.0 dB';

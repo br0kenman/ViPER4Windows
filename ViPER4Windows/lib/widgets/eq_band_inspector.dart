@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/widgets/eq_filter_icons.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
 import 'package:viper4windows/widgets/studio_knob.dart';
@@ -113,7 +114,7 @@ class EqBandInspector extends StatelessWidget {
                 decimals: 1,
                 unit: 'dB',
                 accentColor: activeAccent,
-                valueFormatter: (v) => '${v >= 0 ? "+" : ""}${v.toStringAsFixed(1)} dB',
+                valueFormatter: (v) => formatSignedDb(v),
                 onChanged: enabled ? onGainChanged : null,
               ),
               SizedBox(width: narrow ? 8 : 12),
@@ -451,7 +452,7 @@ class DynEqBandInspector extends StatelessWidget {
                 unit: 'dB',
                 toDisplay: (r) => r / 10.0,
                 fromDisplay: (d) => d * 10.0,
-                valueFormatter: (v) => '${v >= 0 ? "+" : ""}${(v / 10).toStringAsFixed(1)} dB',
+                valueFormatter: (v) => formatSignedDb(v / 10.0),
                 onChanged: enabled ? (v) => onGainTenthsChanged(v.round()) : null,
               ),
               StudioKnob(

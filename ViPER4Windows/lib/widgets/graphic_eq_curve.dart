@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/utils/ddc_math.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
 import 'package:viper4windows/widgets/studio_text_cache.dart';
@@ -1451,14 +1452,14 @@ class _StudioEqPainter extends CustomPainter {
         final fStr = f >= 1000
             ? '${(f / 1000).toStringAsFixed(2)} kHz'
             : '${f.round()} Hz';
-        final dbStr = '${eqDb >= 0 ? "+" : ""}${eqDb.toStringAsFixed(1)} dB';
+        final dbStr = formatSignedDb(eqDb);
         hudText = '$fStr • $note • EQ $dbStr  |  2×Click = Add/Reset • Right-Click = Menu';
       } else if (selectedBand >= 0 && selectedBand < activeNodes.length) {
         final b = activeNodes[selectedBand];
         final fStr = b.frequency >= 1000
             ? '${(b.frequency / 1000).toStringAsFixed(2)} kHz'
             : '${b.frequency.round()} Hz';
-        final dbStr = '${b.gain >= 0 ? "+" : ""}${b.gain.toStringAsFixed(1)} dB';
+        final dbStr = formatSignedDb(b.gain);
         final chName = const ['ST', 'MID', 'SIDE', 'L', 'R'][b.channelMode.clamp(0, 4)];
         final shapeName = b.isTilt ? 'TILT' : b.filterType.shortCode;
         final slopeTag = StudioEqNode.slopeShort(b.slope);

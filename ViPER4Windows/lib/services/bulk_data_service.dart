@@ -97,7 +97,7 @@ typedef _SetEventDart = int Function(int hEvent);
 const _invalidHandle = -1;
 const _pageReadWrite = 0x04;
 const _fileMapReadWrite = 0x0006; // FILE_MAP_READ | FILE_MAP_WRITE
-const _eventModifySync = 0x00100002; // SYNCHRONIZE | EVENT_MODIFY_STATE
+const _eventModifyState = 0x0002; // EVENT_MODIFY_STATE
 
 // Must match SharedParams.h BulkData v2 constants byte-for-byte!
 const _bulkMagic = 0x56345742; // 'V4WB'
@@ -192,7 +192,6 @@ class BulkDataService {
   int _hMap = 0;
   Pointer? _pView;
   int _hBulkEvent = 0;
-  Pointer? _pSD;
   bool _loggedOpenFail = false;
 
   final List<int> _slotSeq = [0, 0, 0, 0];
@@ -253,23 +252,25 @@ class BulkDataService {
   void open() {
     if (_pView != null && _pView != nullptr) return;
 
-    final (sa, pSD) = buildSecurityAttributes();
-    _pSD = pSD;
-    final saPtr = sa != null ? sa.cast<Never>() : nullptr;
+    final (saBulk, pSdBulk) = buildSecurityAttributes(sddl: bulkSectionSddl);
+    final (saEvent, pSdEvent) = buildSecurityAttributes(sddl: eventSddl);
 
     final shmNamePtr = _shmName.toNativeUtf16();
     // Try opening existing Global\ mapping created by audiodg.exe first so
     // standard non-admin users connect seamlessly without SeCreateGlobalPrivilege.
     _hMap = _openFileMapping(_fileMapReadWrite, 0, shmNamePtr);
-    if (_hMap == 0) {
+    if (_hMap == 0 && saBulk != null) {
       _hMap = _createFileMapping(
         _invalidHandle,
-        saPtr,
+        saBulk.cast<Never>(),
         _pageReadWrite,
         0,
         _bulkShmSize,
         shmNamePtr,
       );
+      if (_hMap == 0) {
+        _hMap = _openFileMapping(_fileMapReadWrite, 0, shmNamePtr);
+      }
     }
     calloc.free(shmNamePtr);
 
@@ -280,7 +281,8 @@ class BulkDataService {
           'Waiting for APO to create $_shmName (standard user cannot create Global\\ mapping before audio starts)',
         );
       }
-      freeSecurityAttributes(sa, _pSD);
+      freeSecurityAttributes(saBulk, pSdBulk);
+      freeSecurityAttributes(saEvent, pSdEvent);
       return;
     }
 
@@ -289,18 +291,26 @@ class BulkDataService {
       _log.error('MapViewOfFile failed for $_shmName');
       _closeHandle(_hMap);
       _hMap = 0;
-      freeSecurityAttributes(sa, _pSD);
+      freeSecurityAttributes(saBulk, pSdBulk);
+      freeSecurityAttributes(saEvent, pSdEvent);
       return;
     }
 
     final eventNamePtr = _eventName.toNativeUtf16();
-    _hBulkEvent = _openEvent(_eventModifySync, 0, eventNamePtr);
-    if (_hBulkEvent == 0) {
-      _hBulkEvent = _createEvent(saPtr, 0, 0, eventNamePtr);
+    _hBulkEvent = _openEvent(_eventModifyState, 0, eventNamePtr);
+    if (_hBulkEvent == 0 && saEvent != null) {
+      _hBulkEvent = _createEvent(saEvent.cast<Never>(), 0, 0, eventNamePtr);
+      if (_hBulkEvent == 0) {
+        _hBulkEvent = _openEvent(_eventModifyState, 0, eventNamePtr);
+      }
     }
     calloc.free(eventNamePtr);
+    if (_hBulkEvent == 0) {
+      _log.warning('Could not open or create $_eventName (bulk event wakeups degraded)');
+    }
 
-    freeSecurityAttributes(sa, _pSD);
+    freeSecurityAttributes(saBulk, pSdBulk);
+    freeSecurityAttributes(saEvent, pSdEvent);
     _loggedOpenFail = false;
     _log.info('Opened BulkData v2 persistent 8 MB SHM: $_shmName');
   }

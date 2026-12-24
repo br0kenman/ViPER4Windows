@@ -1,6 +1,6 @@
 # Credits & Open-Source Attribution
 
-> **Transparency Notice:** **ViPER4Windows v2.1.1 (Studio Console Edition)** is a community modification and modernization built by unifying, extending, and integrating DSP engines, numerical/math libraries, audio decoders, headphone measurement databases, Liveprog EEL2 scripts, impulse responses, fonts, and Flutter desktop packages authored by the upstream developers and open-source communities listed below. Full credit belongs to every original author and contributor.
+> **Transparency Notice:** **ViPER4Windows v2.1.2 (Studio Console Edition)** is a community modification and modernization built by unifying, extending, and integrating DSP engines, numerical/math libraries, audio decoders, headphone measurement databases, Liveprog EEL2 scripts, impulse responses, fonts, and Flutter desktop packages authored by the upstream developers and open-source communities listed below. Full credit belongs to every original author and contributor.
 
 ---
 

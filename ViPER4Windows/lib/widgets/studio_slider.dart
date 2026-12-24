@@ -26,6 +26,7 @@ class StudioSlider extends StatefulWidget {
   final Color? thumbRingColor;
   final Color? thumbCoreColor;
   final double thumbRadius;
+  final double? defaultValue;
   final String? semanticLabel;
 
   const StudioSlider({
@@ -37,6 +38,7 @@ class StudioSlider extends StatefulWidget {
     this.onChanged,
     this.onChangeEnd,
     this.showCenterTick = false,
+    this.defaultValue,
     this.height = 24.0,
     this.activeColor,
     this.inactiveColor,
@@ -57,6 +59,8 @@ class _StudioSliderState extends State<StudioSlider> {
   bool _focused = false;
   double? _lastDragValue;
   double? _lastTapValue;
+  int _lastTapDownMs = 0;
+  double _lastTapDownX = 0.0;
 
   @override
   void dispose() {
@@ -74,10 +78,18 @@ class _StudioSliderState extends State<StudioSlider> {
         LogicalKeyboardKey.shiftRight,
       );
 
-  double _stepAmount({bool fine = false}) {
+  double _stepAmount({bool fine = false, bool coarse = false}) {
     final span = widget.max - widget.min;
     final divs = widget.divisions;
-    if (divs != null && divs > 0) return span / divs;
+    if (divs != null && divs > 0) {
+      final unit = span / divs;
+      if (coarse) return math.max(unit, span / 10.0);
+      if (fine) return unit;
+      // Keep single-unit stepping when divisions is small/moderate (e.g. 200
+      // on OUT Gain 0..200) so keyboard arrows always hit exact 100 (0.0 dB).
+      return divs <= 250 ? unit : math.max(unit, span / 50.0);
+    }
+    if (coarse) return span / 10.0;
     return fine ? (span / 200.0) : (span / 50.0);
   }
 
@@ -88,8 +100,18 @@ class _StudioSliderState extends State<StudioSlider> {
     widget.onChangeEnd?.call(next);
   }
 
+  void _resetToDefault() {
+    if (!_enabled) return;
+    final def = widget.defaultValue ??
+        (widget.showCenterTick ? (widget.min + widget.max) * 0.5 : null);
+    if (def == null) return;
+    final next = _snap(def);
+    widget.onChanged?.call(next);
+    widget.onChangeEnd?.call(next);
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
-    if (!_enabled || event is! KeyDownEvent && event is! KeyRepeatEvent) {
+    if (!_enabled || (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
@@ -104,6 +126,14 @@ class _StudioSliderState extends State<StudioSlider> {
       _stepBy(-step);
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.pageUp) {
+      _stepBy(_stepAmount(coarse: true));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.pageDown) {
+      _stepBy(-_stepAmount(coarse: true));
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.home) {
       final next = _snap(widget.min);
       widget.onChanged?.call(next);
@@ -116,6 +146,24 @@ class _StudioSliderState extends State<StudioSlider> {
       widget.onChangeEnd?.call(next);
       return KeyEventResult.handled;
     }
+    final pressed = HardwareKeyboard.instance.logicalKeysPressed;
+    final hasNonShiftMod =
+        pressed.contains(LogicalKeyboardKey.controlLeft) ||
+        pressed.contains(LogicalKeyboardKey.controlRight) ||
+        pressed.contains(LogicalKeyboardKey.altLeft) ||
+        pressed.contains(LogicalKeyboardKey.altRight) ||
+        pressed.contains(LogicalKeyboardKey.metaLeft) ||
+        pressed.contains(LogicalKeyboardKey.metaRight);
+    if ((key == LogicalKeyboardKey.digit0 ||
+            key == LogicalKeyboardKey.numpad0 ||
+            key == LogicalKeyboardKey.backspace ||
+            key == LogicalKeyboardKey.delete) &&
+        !hasNonShiftMod &&
+        event is KeyDownEvent &&
+        (widget.defaultValue != null || widget.showCenterTick)) {
+      _resetToDefault();
+      return KeyEventResult.handled;
+    }
     return KeyEventResult.ignored;
   }
 
@@ -125,18 +173,24 @@ class _StudioSliderState extends State<StudioSlider> {
     if (divs != null && divs > 0) {
       final t = (clamped - widget.min) / (widget.max - widget.min);
       final snappedT = (t * divs).round() / divs;
-      return (widget.min + snappedT * (widget.max - widget.min))
+      final out = (widget.min + snappedT * (widget.max - widget.min))
           .clamp(widget.min, widget.max)
           .toDouble();
+      return out == 0.0 ? 0.0 : out;
     }
-    return clamped;
+    return clamped == 0.0 ? 0.0 : clamped;
   }
 
   double? _updateFromLocalX(double localX, double width) {
     if (!_enabled) return null;
     final pad = widget.thumbRadius + 2.0;
     final usable = math.max(1.0, width - pad * 2.0);
-    final t = ((localX - pad) / usable).clamp(0.0, 1.0);
+    var t = ((localX - pad) / usable).clamp(0.0, 1.0);
+    // Gentle magnetic center detent when dragging/clicking near midpoint
+    // (bypassed with Shift for surgical sub-detent positioning).
+    if (widget.showCenterTick && !_isShiftPressed && (t - 0.5).abs() <= 0.015) {
+      t = 0.5;
+    }
     final next = _snap(widget.min + t * (widget.max - widget.min));
     widget.onChanged?.call(next);
     return next;
@@ -148,11 +202,7 @@ class _StudioSliderState extends State<StudioSlider> {
     GestureBinding.instance.pointerSignalResolver.register(event, (resolved) {
       if (!mounted || !_enabled) return;
       final scroll = resolved as PointerScrollEvent;
-      final span = widget.max - widget.min;
-      final divs = widget.divisions;
-      final step = (divs != null && divs > 0)
-          ? (span / divs)
-          : (span / 100.0);
+      final step = _stepAmount(fine: _isShiftPressed);
       final dir = scroll.scrollDelta.dy < 0 ? 1.0 : -1.0;
       final next = _snap(widget.value + dir * step);
       widget.onChanged?.call(next);
@@ -211,6 +261,21 @@ class _StudioSliderState extends State<StudioSlider> {
                   onTapDown: _enabled
                       ? (d) {
                           _focusNode.requestFocus();
+                          final nowMs = DateTime.now().millisecondsSinceEpoch;
+                          final canReset =
+                              widget.defaultValue != null ||
+                              widget.showCenterTick;
+                          if (canReset &&
+                              (nowMs - _lastTapDownMs) <= 320 &&
+                              (d.localPosition.dx - _lastTapDownX).abs() <=
+                                  14.0) {
+                            _lastTapDownMs = 0;
+                            _lastTapValue = null;
+                            _resetToDefault();
+                            return;
+                          }
+                          _lastTapDownMs = nowMs;
+                          _lastTapDownX = d.localPosition.dx;
                           _lastTapValue = _updateFromLocalX(
                             d.localPosition.dx,
                             width,

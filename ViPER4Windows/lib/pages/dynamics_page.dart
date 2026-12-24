@@ -10,6 +10,7 @@ import 'package:viper4windows/widgets/effect_card.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 import 'package:viper4windows/widgets/rack_grid.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
 import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/widgets/searchable_picker.dart';
@@ -1019,7 +1020,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
             decimals: 1,
             unit: 'dB',
             valueFormatter: (v) =>
-                '${v >= 0 ? "+" : ""}${v.toStringAsFixed(1)} dB',
+                formatSignedDb(v),
             onChanged: (v) => state.setConvolverGainDb(v),
           ),
           const SizedBox(height: 4),

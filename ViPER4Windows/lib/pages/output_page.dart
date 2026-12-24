@@ -8,6 +8,7 @@ import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/services/studio_automation_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/widgets/glass_card.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
@@ -311,6 +312,8 @@ class OutputPage extends StatelessWidget {
               value: state.active.out.volume.toDouble().clamp(0.0, 200.0),
               min: 0,
               max: 200,
+              divisions: 200,
+              defaultValue: 100.0,
               enabled: state.masterEnabled,
               showCenterTick: true,
               decimals: 1,
@@ -321,7 +324,7 @@ class OutputPage extends StatelessWidget {
                 final pct = v.round();
                 if (pct == 0) return '-∞ dB';
                 final dB = 20.0 * log(pct / 100.0) / ln10;
-                return '${dB >= 0 ? "+" : ""}${dB.toStringAsFixed(1)} dB';
+                return formatSignedDb(dB);
               },
               onChanged: (v) => state.update((s) => s.out.volume = v.round()),
             ),
@@ -330,6 +333,8 @@ class OutputPage extends StatelessWidget {
               value: state.active.out.channelPan.toDouble().clamp(-100.0, 100.0),
               min: -100,
               max: 100,
+              divisions: 200,
+              defaultValue: 0.0,
               enabled: state.masterEnabled,
               showCenterTick: true,
               decimals: 0,
@@ -347,6 +352,8 @@ class OutputPage extends StatelessWidget {
               value: state.active.out.limiter.toDouble().clamp(30.0, 100.0),
               min: 30,
               max: 100,
+              divisions: 70,
+              defaultValue: 100.0,
               enabled: state.masterEnabled,
               decimals: 1,
               unit: 'dB',
@@ -355,7 +362,7 @@ class OutputPage extends StatelessWidget {
               valueFormatter: (v) {
                 final pct = v.round();
                 final dB = pct > 0 ? 20.0 * log(pct / 100.0) / ln10 : -99.9;
-                return '${dB.toStringAsFixed(1)} dB';
+                return formatSignedDb(dB);
               },
               onChanged: (v) => state.update((s) => s.out.limiter = v.round()),
             ),
@@ -438,9 +445,12 @@ class OutputPage extends StatelessWidget {
                               ? stats.truePeakGrDb.abs().clamp(0.0, 48.0)
                               : 0.0;
                           final tpHot = tpMax > -0.3;
-                          final tpStr = tpMax <= -90.0
-                              ? '-∞ dBTP'
-                              : '${tpMax >= 0 ? "+" : ""}${tpMax.toStringAsFixed(1)} dBTP';
+                          final tpStr = formatSignedDb(
+                            tpMax,
+                            decimals: 1,
+                            suffix: ' dBTP',
+                            floorInfinityDb: -90.0,
+                          );
                           return Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 8,
@@ -458,7 +468,7 @@ class OutputPage extends StatelessWidget {
                             child: LockedTextWidth(
                               sizerSamples: const [
                                 'TP -99.9 dBTP  •  GR -48.0 dB',
-                                'TP -∞ dBTP  •  GR -0.0 dB',
+                                'TP -∞ dBTP  •  GR 0.0 dB',
                               ],
                               style: const TextStyle(
                                 fontFamily: 'Consolas',
@@ -467,7 +477,7 @@ class OutputPage extends StatelessWidget {
                                 fontFeatures: [FontFeature.tabularFigures()],
                               ),
                               child: Text(
-                                'TP $tpStr  •  GR -${gr.toStringAsFixed(1)} dB',
+                                'TP $tpStr  •  GR ${formatSignedDb(-gr, decimals: 1)}',
                                 maxLines: 1,
                                 softWrap: false,
                                 style: TextStyle(

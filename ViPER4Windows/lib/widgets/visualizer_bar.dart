@@ -9,6 +9,7 @@ import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/services/studio_meter_native_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/widgets/studio_strip_dock.dart';
 import 'package:viper4windows/widgets/hex_color_picker.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
@@ -1893,7 +1894,7 @@ class _VisualizerBarState extends State<VisualizerBar> {
             _prefs.vuCalDb,
             -20.0,
             20.0,
-            '${_prefs.vuCalDb >= 0 ? "+" : ""}${_prefs.vuCalDb.toStringAsFixed(1)} dB',
+            formatSignedDb(_prefs.vuCalDb),
             (v) => _prefs.update(() => _prefs.vuCalDb = v),
             setPanel,
           ),
@@ -2055,7 +2056,7 @@ class _VisualizerBarState extends State<VisualizerBar> {
             _prefs.vizSpectrogramTilt,
             -6.0,
             6.0,
-            '${_prefs.vizSpectrogramTilt >= 0 ? "+" : ""}${_prefs.vizSpectrogramTilt.toStringAsFixed(1)} dB',
+            formatSignedDb(_prefs.vizSpectrogramTilt),
             (v) => _prefs.update(() => _prefs.vizSpectrogramTilt = v),
             setPanel,
           ),
@@ -2218,55 +2219,69 @@ class _VisualizerBarState extends State<VisualizerBar> {
                   children: [
                     for (int i = 0; i < sizes.length; i++) ...[
                       Expanded(
-                        child: StudioPressable(
-                          semanticLabel: 'FFT resolution ${labels[i]} (${sizes[i]} points)',
-                          selected: _prefs.spectrumFftSize == sizes[i],
-                          borderRadius: const BorderRadius.all(Radius.circular(3)),
-                          onPressed: () {
-                            final chosen = sizes[i];
-                            if (_prefs.spectrumFftSize == chosen) return;
-                            _prefs.update(() => _prefs.spectrumFftSize = chosen);
-                            viper.pushParams();
-                            if (mounted && _settingsFlyout.isOpen) {
-                              setPanel(() {});
-                            }
+                        child: Builder(
+                          builder: (_) {
+                            final btnBinHz = sr / sizes[i];
+                            final winMs = (sizes[i] * 1000.0) / sr;
+                            final isHiResRec = isHiRes && sizes[i] == 32768;
+                            final tip = isHiResRec
+                                ? 'FFT ${labels[i]} (${sizes[i]} pts) · ${btnBinHz.toStringAsFixed(1)} Hz/bin · ${winMs.toStringAsFixed(1)} ms window\nRecommended for Hi-Res (>= 192 kHz): matches 8K bass clarity at 48 kHz.'
+                                : 'FFT ${labels[i]} (${sizes[i]} pts) · ${btnBinHz.toStringAsFixed(1)} Hz/bin · ${winMs.toStringAsFixed(1)} ms window';
+                            return StudioPressable(
+                              key: ValueKey('fft_res_${labels[i]}'),
+                              tooltip: tip,
+                              semanticLabel: isHiResRec
+                                  ? 'FFT resolution ${labels[i]} (${sizes[i]} points, recommended for Hi-Res)'
+                                  : 'FFT resolution ${labels[i]} (${sizes[i]} points)',
+                              selected: _prefs.spectrumFftSize == sizes[i],
+                              borderRadius: const BorderRadius.all(Radius.circular(3)),
+                              onPressed: () {
+                                final chosen = sizes[i];
+                                if (_prefs.spectrumFftSize == chosen) return;
+                                _prefs.update(() => _prefs.spectrumFftSize = chosen);
+                                viper.pushParams();
+                                if (mounted && _settingsFlyout.isOpen) {
+                                  setPanel(() {});
+                                }
+                              },
+                              builder: (_, hovered, _, _) => AnimatedContainer(
+                                duration: const Duration(milliseconds: 110),
+                                height: 24,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: _prefs.spectrumFftSize == sizes[i]
+                                      ? AppColors.accent.withValues(alpha: 0.24)
+                                      : (hovered
+                                            ? AppColors.surfaceHover
+                                            : AppColors.recessedSurface),
+                                  borderRadius: BorderRadius.circular(3),
+                                  border: Border.all(
+                                    color: _prefs.spectrumFftSize == sizes[i]
+                                        ? AppColors.accent
+                                        : (isHiResRec
+                                            ? AppColors.accent.withValues(alpha: 0.45)
+                                            : (hovered
+                                                  ? AppColors.hairlineHover
+                                                  : AppColors.hairline)),
+                                    width: 1.0,
+                                  ),
+                                ),
+                                child: Text(
+                                  labels[i],
+                                  softWrap: false,
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontFamily: 'Consolas',
+                                    fontSize: 9.0,
+                                    fontWeight: FontWeight.w600,
+                                    color: _prefs.spectrumFftSize == sizes[i]
+                                        ? AppColors.enabledText
+                                        : AppColors.subtitleText,
+                                  ),
+                                ),
+                              ),
+                            );
                           },
-                          builder: (_, hovered, _, _) => AnimatedContainer(
-                            duration: const Duration(milliseconds: 110),
-                            height: 24,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: _prefs.spectrumFftSize == sizes[i]
-                                  ? AppColors.accent.withValues(alpha: 0.24)
-                                  : (hovered
-                                        ? AppColors.surfaceHover
-                                        : AppColors.recessedSurface),
-                              borderRadius: BorderRadius.circular(3),
-                              border: Border.all(
-                                color: _prefs.spectrumFftSize == sizes[i]
-                                    ? AppColors.accent
-                                    : (isHiRes && sizes[i] == 32768
-                                        ? AppColors.accent.withValues(alpha: 0.45)
-                                        : (hovered
-                                              ? AppColors.hairlineHover
-                                              : AppColors.hairline)),
-                                width: 1.0,
-                              ),
-                            ),
-                            child: Text(
-                              labels[i],
-                              softWrap: false,
-                              maxLines: 1,
-                              style: TextStyle(
-                                fontFamily: 'Consolas',
-                                fontSize: 9.0,
-                                fontWeight: FontWeight.w600,
-                                color: _prefs.spectrumFftSize == sizes[i]
-                                    ? AppColors.enabledText
-                                    : AppColors.subtitleText,
-                              ),
-                            ),
-                          ),
                         ),
                       ),
                       if (i < sizes.length - 1) const SizedBox(width: 2.5),
@@ -2436,6 +2451,7 @@ class _VisualizerBarState extends State<VisualizerBar> {
               max: max,
               height: 22.0,
               thumbRadius: 6.0,
+              semanticLabel: label,
               onChanged: (v) {
                 onChanged(v);
                 if (mounted && _settingsFlyout.isOpen) {

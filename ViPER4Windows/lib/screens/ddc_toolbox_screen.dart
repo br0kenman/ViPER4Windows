@@ -10,6 +10,7 @@ import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/profile_file_manager.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/utils/ddc_math.dart';
 import 'package:viper4windows/utils/folder_launcher.dart';
 import 'package:viper4windows/widgets/ddc_response_plot.dart';
@@ -468,7 +469,7 @@ class _DdcToolboxScreenState extends State<DdcToolboxScreen> {
       pt.custom48 = null;
     });
     _setStatus(
-      'Converted custom SOS to editable Peaking (${pt.freqHz.round()} Hz, ${pt.gainDb >= 0 ? "+" : ""}${pt.gainDb.toStringAsFixed(1)} dB).',
+      'Converted custom SOS to editable Peaking (${pt.freqHz.round()} Hz, ${formatSignedDb(pt.gainDb)}).',
     );
   }
 
@@ -1164,7 +1165,7 @@ class _DdcToolboxScreenState extends State<DdcToolboxScreen> {
                                               width: 66,
                                               child: Text(
                                                 pt.type.usesGain
-                                                    ? '${pt.gainDb >= 0 ? "+" : ""}${pt.gainDb.toStringAsFixed(1)} dB'
+                                                    ? formatSignedDb(pt.gainDb)
                                                     : '--',
                                                 style: TextStyle(
                                                   fontFamily: 'Consolas',
@@ -1294,7 +1295,7 @@ class _DdcToolboxScreenState extends State<DdcToolboxScreen> {
                       if (selected.type.usesGain)
                         _paramSlider(
                           'Gain',
-                          '${selected.gainDb >= 0 ? "+" : ""}${selected.gainDb.toStringAsFixed(1)} dB',
+                          formatSignedDb(selected.gainDb),
                           selected.gainDb.clamp(-24.0, 24.0),
                           -24.0,
                           24.0,

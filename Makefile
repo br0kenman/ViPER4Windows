@@ -6,8 +6,8 @@ APO_PROJ  = ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj
 ISS_FILE  = Installer\ViPER4Windows.iss
 UI_DIR    = ViPER4Windows
 
-VERSION_NAME ?= 2.1.1
-VERSION_CODE ?= 261226
+VERSION_NAME ?= 2.1.2
+VERSION_CODE ?= 261227
 ARCH         ?= x64
 MSBUILD_PLAT  = $(if $(filter arm64 ARM64,$(ARCH)),ARM64,x64)
 
@@ -25,7 +25,7 @@ assets:
 	copy /y $(UI_DIR)\assets\app_icon.ico $(UI_DIR)\windows\runner\resources\app_icon.ico
 
 app: l10n assets
-	@powershell -NoProfile -Command "(Get-Content '$(UI_DIR)\pubspec.yaml') -replace '^version: .*', 'version: $(VERSION_NAME)' | Set-Content '$(UI_DIR)\pubspec.yaml'"
+	@set "V4W_VER=$(VERSION_NAME)" && powershell -NoProfile -Command "$$v = $$env:V4W_VER; (Get-Content '$(UI_DIR)\pubspec.yaml') -replace '^version: .*', ('version: ' + $$v) | Set-Content '$(UI_DIR)\pubspec.yaml'"
 	cd $(UI_DIR) && $(FLUTTER) clean && $(FLUTTER) pub get && $(FLUTTER) build windows --release
 
 installer: driver app

@@ -4,6 +4,7 @@ import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/services/win32_security.dart';
 
 enum ProfileFileType { ddc, kernel, preset, eqPreset, dsPreset, liveprog }
 
@@ -89,6 +90,10 @@ class ProfileFileManager {
   }
 
   static final RegExp _localDriveRootRe = RegExp(r'^[A-Za-z]:\\');
+  static final RegExp _reservedDosStemRe = RegExp(
+    r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)',
+    caseSensitive: false,
+  );
 
   bool _hasLiveprogExt(String path) {
     final ext = p.extension(path).toLowerCase();
@@ -96,14 +101,32 @@ class ProfileFileManager {
     return _extensions(ProfileFileType.liveprog).contains(ext.substring(1));
   }
 
-  /// Resolves a saved Liveprog script path (either an existing local absolute
-  /// script path or a script basename inside `Liveprog\`) safely to an existing
-  /// regular file path.
+  static bool isSafeLeafFilename(String name) {
+    if (name.isEmpty || name.length > 240) return false;
+    if (name == '.' ||
+        name == '..' ||
+        name.contains('..') ||
+        name.contains('/') ||
+        name.contains('\\') ||
+        name.contains(':') ||
+        name.contains('\u0000')) {
+      return false;
+    }
+    if (name != name.trim() || name.endsWith('.')) return false;
+    for (final cu in name.codeUnits) {
+      if (cu < 0x20 || cu == 0x7F) return false;
+    }
+    if (_reservedDosStemRe.hasMatch(name)) return false;
+    return true;
+  }
+
+  /// Resolves a saved Liveprog script path strictly inside `Liveprog\`.
   ///
-  /// Refuses empty strings, NUL bytes, URI schemes, UNC/device paths, relative
-  /// traversal (`..\`), symlinks, non-script extensions, and missing files.
+  /// Refuses external drive paths outside `Liveprog\`, URI schemes, UNC/device
+  /// paths, relative traversal (`..\`), symlinks/junctions, non-script
+  /// extensions, reserved DOS names, and missing files.
   String? resolveLiveprogPath(String savedPath) {
-    if (_inMemory) return null;
+    if (_inMemory || _liveprogDir.isEmpty) return null;
     final trimmed = savedPath.trim();
     if (trimmed.isEmpty ||
         trimmed == '.' ||
@@ -111,32 +134,30 @@ class ProfileFileManager {
         trimmed.contains('\u0000') ||
         trimmed.contains('://') ||
         trimmed.startsWith(r'\\') ||
-        trimmed.startsWith('//')) {
+        trimmed.startsWith('//') ||
+        trimmed.contains('..')) {
       return null;
     }
 
-    final normalized = p.normalize(trimmed);
-    if (_localDriveRootRe.hasMatch(normalized) &&
-        _hasLiveprogExt(normalized) &&
-        FileSystemEntity.typeSync(normalized, followLinks: false) ==
-            FileSystemEntityType.file) {
-      return normalized;
-    }
-
-    if (_liveprogDir.isEmpty) return null;
-    // Reject bare drive-relative / traversal inputs before basename fallback
-    if (trimmed.contains('..')) return null;
-    final base = p.basename(trimmed);
-    if (base.isEmpty ||
-        base == '.' ||
-        base == '..' ||
-        base.contains(':') ||
-        !_hasLiveprogExt(base)) {
-      return null;
-    }
     final normalizedLiveprogDir = p.normalize(_liveprogDir);
-    final candidate = p.normalize(p.join(normalizedLiveprogDir, base));
-    if (!p.isWithin(normalizedLiveprogDir, candidate)) return null;
+    if (hasReparsePointInPath(normalizedLiveprogDir)) return null;
+
+    String candidate;
+    final normalized = p.normalize(trimmed);
+    if (_localDriveRootRe.hasMatch(normalized)) {
+      if (!p.isWithin(normalizedLiveprogDir, normalized)) return null;
+      candidate = normalized;
+    } else {
+      if (!isSafeLeafFilename(trimmed)) return null;
+      candidate = p.normalize(p.join(normalizedLiveprogDir, trimmed));
+      if (!p.isWithin(normalizedLiveprogDir, candidate)) return null;
+    }
+
+    final leaf = p.basename(candidate);
+    if (!isSafeLeafFilename(leaf) || !_hasLiveprogExt(leaf)) return null;
+    if (hasReparsePointInPath(candidate, stopAtRoot: normalizedLiveprogDir)) {
+      return null;
+    }
     if (FileSystemEntity.typeSync(candidate, followLinks: false) ==
         FileSystemEntityType.file) {
       return candidate;
@@ -391,7 +412,17 @@ class ProfileFileManager {
     }
   }
 
-  String filePath(String name, ProfileFileType type) => '${_dir(type)}\\$name';
+  String filePath(String name, ProfileFileType type) {
+    final baseDir = p.normalize(_dir(type));
+    if (!isSafeLeafFilename(name)) {
+      throw ArgumentError.value(name, 'name', 'Unsafe profile filename');
+    }
+    final candidate = p.normalize(p.join(baseDir, name));
+    if (!p.isWithin(baseDir, candidate)) {
+      throw ArgumentError.value(name, 'name', 'Path escapes profile directory');
+    }
+    return candidate;
+  }
 
   void renameFile(String oldName, String newName, ProfileFileType type) {
     if (_inMemory) return;

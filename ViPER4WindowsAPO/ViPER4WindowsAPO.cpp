@@ -20,12 +20,17 @@
 #include <string>
 
 #include "include/ViPERParams.h"
+#include "include/Win32IpcSecurity.h"
 #include "include/log.h"
 #include "viper/ViPER.h"
 #include "viper/utils/LanczosResampler.h"
 #include "viper/utils/simd/SimdDouble.h"
 
 namespace {
+
+// Off-RT process-wide mutex protecting multi-instance writers to
+// Global\ViPER4Windows_LiveprogConsole (never acquired on APOProcess RT thread).
+std::mutex g_liveprogConsoleMutex;
 
 // Scoped FTZ/DAZ guard (x64 MXCSR / ARM64 FPCR): prevents subnormal stalls
 // inside our DSP chain while restoring the audiodg.exe thread's original FP
@@ -94,10 +99,10 @@ void ApoDspLogSink(const char *level, const char *msg) {
 } // namespace
 
 #ifndef VERSION_NAME
-#define VERSION_NAME "2.1.1"
+#define VERSION_NAME "2.1.2"
 #endif
 #ifndef VERSION_CODE
-#define VERSION_CODE 261226
+#define VERSION_CODE 261227
 #endif
 
 #define VIPER_STRINGIFY2(x) #x
@@ -135,11 +140,15 @@ const CRegAPOProperties<1> CViPER4WindowsMFX::RegProperties(
 
 CViPER4WindowsMFX::CViPER4WindowsMFX() :
     CBaseAudioProcessingObject(RegProperties) {
+#ifdef _DEBUG
     ViPERLog("[ViPER] Constructor called (this=%p)\n", this);
+#endif
 }
 
 CViPER4WindowsMFX::~CViPER4WindowsMFX() {
+#ifdef _DEBUG
     ViPERLog("[ViPER] Destructor called (this=%p)\n", this);
+#endif
     StopParamWatch();
     CloseSharedMemory();
     ResetChild();
@@ -152,7 +161,9 @@ HRESULT CViPER4WindowsMFX::FinalConstruct() {
     // to query IsInputFormatSupported() and destroys them within 2ms — starting
     // the engine/watcher here wasted CPU resampling IRs at default 48 kHz and
     // clobbered mSharedParams->apoSampleRate (causing 192k <-> 48k ping-pong!).
+#ifdef _DEBUG
     ViPERLogLevel("INFO", "APO", "FinalConstruct called (this=%p, deferred until LockForProcess)", this);
+#endif
     return S_OK;
 }
 
@@ -161,43 +172,87 @@ void CViPER4WindowsMFX::EnsureEngineInitialized() {
 
     mEngine = std::make_unique<ViPER>();
 
-    // Restrict LiveprogConsole SHM to SYSTEM (full), Administrators (RW), and LocalService (RW).
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = FALSE;
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorA(
-            "D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;LS)",
-            SDDL_REVISION_1,
-            &sa.lpSecurityDescriptor,
-            nullptr
-        )) {
-        mConsoleMapFile = CreateFileMappingW(
-            INVALID_HANDLE_VALUE,
-            &sa,
-            PAGE_READWRITE,
-            0,
-            sizeof(ViPERLiveprogConsole),
-            VIPER_LIVEPROG_CONSOLE_SHM_NAME
-        );
-        LocalFree(sa.lpSecurityDescriptor);
-    } else {
-        mConsoleMapFile = CreateFileMappingW(
-            INVALID_HANDLE_VALUE,
-            nullptr,
-            PAGE_READWRITE,
-            0,
-            sizeof(ViPERLiveprogConsole),
-            VIPER_LIVEPROG_CONSOLE_SHM_NAME
-        );
+    // Open existing LiveprogConsole SHM first with RW+READ_CONTROL access so concurrent APO
+    // instances running as LOCAL SERVICE never hit ERROR_ACCESS_DENIED when
+    // CreateFileMappingW demands SECTION_ALL_ACCESS against the tightened GRGW DACL.
+    mConsoleMapFile = OpenFileMappingW(
+        FILE_MAP_READ | FILE_MAP_WRITE | READ_CONTROL, FALSE, VIPER_LIVEPROG_CONSOLE_SHM_NAME
+    );
+    if (!mConsoleMapFile) {
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = FALSE;
+        // Fail closed if SDDL conversion fails (never fall back to default permissive DACL).
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorA(
+                viper_ipc_sec::kConsoleSectionSddl,
+                SDDL_REVISION_1,
+                &sa.lpSecurityDescriptor,
+                nullptr
+            )) {
+            mConsoleMapFile = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                &sa,
+                PAGE_READWRITE,
+                0,
+                sizeof(ViPERLiveprogConsole),
+                VIPER_LIVEPROG_CONSOLE_SHM_NAME
+            );
+            LocalFree(sa.lpSecurityDescriptor);
+            if (!mConsoleMapFile) {
+                mConsoleMapFile = OpenFileMappingW(
+                    FILE_MAP_READ | FILE_MAP_WRITE | READ_CONTROL,
+                    FALSE,
+                    VIPER_LIVEPROG_CONSOLE_SHM_NAME
+                );
+            }
+            if (!mConsoleMapFile) {
+                ViPERLogLevel(
+                    "ERROR",
+                    "SHM",
+                    "Failed to open/create LiveprogConsole SHM (err=%lu)",
+                    GetLastError()
+                );
+            }
+        } else {
+            ViPERLogLevel(
+                "ERROR",
+                "SHM",
+                "SDDL conversion failed for LiveprogConsole (err=%lu)",
+                GetLastError()
+            );
+        }
     }
     if (mConsoleMapFile) {
-        mLiveprogConsole = static_cast<ViPERLiveprogConsole *>(MapViewOfFile(
+        auto *view = static_cast<ViPERLiveprogConsole *>(MapViewOfFile(
             mConsoleMapFile, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(ViPERLiveprogConsole)
         ));
-        if (mLiveprogConsole && mLiveprogConsole->magic != VIPER_LIVEPROG_CONSOLE_MAGIC) {
-            memset(mLiveprogConsole, 0, sizeof(ViPERLiveprogConsole));
-            mLiveprogConsole->magic = VIPER_LIVEPROG_CONSOLE_MAGIC;
-            mLiveprogConsole->version = 1;
+        if (!view) {
+            ViPERLogLevel(
+                "ERROR", "SHM", "MapViewOfFile(LiveprogConsole) failed (err=%lu)", GetLastError()
+            );
+            CloseHandle(mConsoleMapFile);
+            mConsoleMapFile = nullptr;
+        } else if (!viper_ipc_sec::VerifyKernelSectionSecurity(
+                       mConsoleMapFile, view, sizeof(ViPERLiveprogConsole)
+                   )) {
+            ViPERLogLevel(
+                "ERROR",
+                "SHM",
+                "Rejected LiveprogConsole SHM: untrusted owner/DACL/backing or undersized view"
+            );
+            UnmapViewOfFile(view);
+            CloseHandle(mConsoleMapFile);
+            mConsoleMapFile = nullptr;
+        } else {
+            mLiveprogConsole = view;
+            std::lock_guard<std::mutex> lock(g_liveprogConsoleMutex);
+            // Pagefile-backed sections are already kernel-zeroed on initial creation;
+            // never memset an existing live section while sibling APOs may write to it.
+            if (mLiveprogConsole->magic != VIPER_LIVEPROG_CONSOLE_MAGIC) {
+                mLiveprogConsole->version = 1;
+                MemoryBarrier();
+                mLiveprogConsole->magic = VIPER_LIVEPROG_CONSOLE_MAGIC;
+            }
         }
     }
 
@@ -249,6 +304,7 @@ STDMETHODIMP CViPER4WindowsMFX::GetLatency(HNSTIME *pTime) {
 }
 
 STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
+#ifdef _DEBUG
     ViPERLog("[ViPER] Initialize called (this=%p), cbDataSize=%u\n", this, cbDataSize);
     ViPERLog(
         "[ViPER] sizeof APOInitBaseStruct=%u, APOInitSystemEffects=%u, "
@@ -257,11 +313,13 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
         (UINT32) sizeof(APOInitSystemEffects),
         (UINT32) sizeof(APOInitSystemEffects2)
     );
+#endif
 
     if (cbDataSize == 0 && pbyData == nullptr) {
-        ViPERLog("[ViPER] Initialize: null init, calling base with 0/null\n");
         HRESULT hr = CBaseAudioProcessingObject::Initialize(cbDataSize, pbyData);
-        ViPERLog("[ViPER] Initialize: base returned hr=0x%08X\n", hr);
+        if (FAILED(hr)) {
+            ViPERLog("[ViPER] Initialize(null): base returned hr=0x%08X\n", hr);
+        }
         return hr;
     }
 
@@ -273,10 +331,6 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
     if (cbDataSize >= sizeof(APOInitSystemEffects2)) {
         APOInitSystemEffects2 *pSysFx2 =
             reinterpret_cast<APOInitSystemEffects2 *>(pbyData);
-        ViPERLog(
-            "[ViPER] Initialize: got APOInitSystemEffects2, calling base with base "
-            "struct size\n"
-        );
         HRESULT hr = CBaseAudioProcessingObject::Initialize(
             sizeof(APOInitBaseStruct), reinterpret_cast<BYTE *>(&pSysFx2->APOInit)
         );
@@ -286,10 +340,6 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
         }
     } else if (cbDataSize >= sizeof(APOInitSystemEffects)) {
         APOInitSystemEffects *pSysFx = reinterpret_cast<APOInitSystemEffects *>(pbyData);
-        ViPERLog(
-            "[ViPER] Initialize: got APOInitSystemEffects, calling base with base struct "
-            "size\n"
-        );
         HRESULT hr = CBaseAudioProcessingObject::Initialize(
             sizeof(APOInitBaseStruct), reinterpret_cast<BYTE *>(&pSysFx->APOInit)
         );
@@ -298,7 +348,6 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
             return hr;
         }
     } else if (cbDataSize >= sizeof(APOInitBaseStruct)) {
-        ViPERLog("[ViPER] Initialize: got APOInitBaseStruct, passing directly\n");
         HRESULT hr = CBaseAudioProcessingObject::Initialize(cbDataSize, pbyData);
         if (FAILED(hr)) {
             ViPERLog("[ViPER] Initialize: base init FAILED hr=0x%08X\n", hr);
@@ -333,7 +382,9 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
             if (SUCCEEDED(pSysFx2->pAPOEndpointProperties->GetValue(pkGuid, &var))
                 && var.vt == VT_LPWSTR && var.pwszVal) {
                 wcsncpy_s(mEndpointId, var.pwszVal, _TRUNCATE);
+#ifdef _DEBUG
                 ViPERLog("[ViPER] Endpoint ID: %ls\n", mEndpointId);
+#endif
             }
             PropVariantClear(&var);
         }
@@ -352,7 +403,9 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
             if (SUCCEEDED(pSysFx->pAPOEndpointProperties->GetValue(pkGuid, &var))
                 && var.vt == VT_LPWSTR && var.pwszVal) {
                 wcsncpy_s(mEndpointId, var.pwszVal, _TRUNCATE);
+#ifdef _DEBUG
                 ViPERLog("[ViPER] Endpoint ID: %ls\n", mEndpointId);
+#endif
             }
             PropVariantClear(&var);
         }
@@ -448,10 +501,14 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
             ViPERLog("[ViPER] CLSIDFromString failed for child hr=0x%08X\n", hrChild);
         }
     } else {
+#ifdef _DEBUG
         ViPERLog("[ViPER] No child APO CLSID found in registry (res=%ld)\n", res);
+#endif
     }
 
+#ifdef _DEBUG
     ViPERLog("[ViPER] Initialize: SUCCESS (child=%p)\n", mChildAPO);
+#endif
     return S_OK;
 }
 
@@ -462,9 +519,10 @@ STDMETHODIMP CViPER4WindowsMFX::IsInputFormatSupported(
 ) {
     if (!pRequestedInputFormat || !ppSupportedInputFormat) return E_POINTER;
 
+#ifdef _DEBUG
     UNCOMPRESSEDAUDIOFORMAT format;
-    HRESULT hr = pRequestedInputFormat->GetUncompressedAudioFormat(&format);
-    if (SUCCEEDED(hr)) {
+    HRESULT hrDbg = pRequestedInputFormat->GetUncompressedAudioFormat(&format);
+    if (SUCCEEDED(hrDbg)) {
         ViPERLog(
             "[ViPER] IsInputFormatSupported (this=%p): type=%08X channels=%u bps=%u "
             "container=%u rate=%.0f\n",
@@ -476,21 +534,27 @@ STDMETHODIMP CViPER4WindowsMFX::IsInputFormatSupported(
             format.fFramesPerSecond
         );
     }
+#endif
 
+    HRESULT hr = S_OK;
     if (mChildAPO) {
         hr = mChildAPO->IsInputFormatSupported(
             pOppositeFormat, pRequestedInputFormat, ppSupportedInputFormat
         );
+#ifdef _DEBUG
         ViPERLog("[ViPER] IsInputFormatSupported: child returned hr=0x%08X\n", hr);
+#endif
         if (SUCCEEDED(hr)) return hr;
     }
 
     hr = CBaseAudioProcessingObject::IsInputFormatSupported(
         pOppositeFormat, pRequestedInputFormat, ppSupportedInputFormat
     );
+#ifdef _DEBUG
     ViPERLog(
         "[ViPER] IsInputFormatSupported (this=%p): base returned hr=0x%08X\n", this, hr
     );
+#endif
     return hr;
 }
 
@@ -781,33 +845,54 @@ void CViPER4WindowsMFX::TryOpenSharedMemory() {
     if (mLastShmAttempt != 0 && (now - mLastShmAttempt) < 500) return;
     mLastShmAttempt = now;
 
-    // Restrict Global\ IPC mappings & events to SYSTEM (full), Built-in Admins (RW),
-    // and LocalService/audiodg (RW) — excludes Everyone (WD) and Low-IL sandboxes.
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = FALSE;
-    const BOOL hasSd = ConvertStringSecurityDescriptorToSecurityDescriptorA(
-        "D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;LS)",
-        SDDL_REVISION_1,
-        &sa.lpSecurityDescriptor,
-        nullptr
+    // Build hardened SDDLs (fail closed on SDDL error — never pass nullptr DACL).
+    SECURITY_ATTRIBUTES saParams{};
+    saParams.nLength = sizeof(saParams);
+    const BOOL hasParamsSd = ConvertStringSecurityDescriptorToSecurityDescriptorA(
+        viper_ipc_sec::kParamsSectionSddl, SDDL_REVISION_1, &saParams.lpSecurityDescriptor, nullptr
     );
-    LPSECURITY_ATTRIBUTES pSa = hasSd ? &sa : nullptr;
+    SECURITY_ATTRIBUTES saBulk{};
+    saBulk.nLength = sizeof(saBulk);
+    const BOOL hasBulkSd = ConvertStringSecurityDescriptorToSecurityDescriptorA(
+        viper_ipc_sec::kBulkSectionSddl, SDDL_REVISION_1, &saBulk.lpSecurityDescriptor, nullptr
+    );
+    SECURITY_ATTRIBUTES saEvent{};
+    saEvent.nLength = sizeof(saEvent);
+    const BOOL hasEventSd = ConvertStringSecurityDescriptorToSecurityDescriptorA(
+        viper_ipc_sec::kEventSddl, SDDL_REVISION_1, &saEvent.lpSecurityDescriptor, nullptr
+    );
+    if (!hasParamsSd || !hasBulkSd || !hasEventSd) {
+        if (!mLoggedShmWaiting) {
+            mLoggedShmWaiting = true;
+            ViPERLogLevel(
+                "ERROR", "SHM", "SDDL conversion failed in TryOpenSharedMemory (err=%lu)", GetLastError()
+            );
+        }
+    }
 
     if (!mSharedParams) {
-        mMapFile =
-            OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, VIPER_SHM_NAME);
-        if (!mMapFile) {
+        mMapFile = OpenFileMappingW(
+            FILE_MAP_READ | FILE_MAP_WRITE | READ_CONTROL, FALSE, VIPER_SHM_NAME
+        );
+        if (!mMapFile && hasParamsSd) {
             mMapFile = CreateFileMappingW(
-                INVALID_HANDLE_VALUE, pSa, PAGE_READWRITE, 0, 4096, VIPER_SHM_NAME
+                INVALID_HANDLE_VALUE, &saParams, PAGE_READWRITE, 0, 4096, VIPER_SHM_NAME
             );
+            if (!mMapFile) {
+                mMapFile = OpenFileMappingW(
+                    FILE_MAP_READ | FILE_MAP_WRITE | READ_CONTROL, FALSE, VIPER_SHM_NAME
+                );
+            }
         }
         DWORD openErr = GetLastError();
         if (mMapFile) {
-            mSharedParams = static_cast<ViPERSharedParams *>(MapViewOfFile(
+            auto *view = static_cast<ViPERSharedParams *>(MapViewOfFile(
                 mMapFile, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(ViPERSharedParams)
             ));
-            if (mSharedParams) {
+            if (view && viper_ipc_sec::VerifyKernelSectionSecurity(
+                            mMapFile, view, sizeof(ViPERSharedParams)
+                        )) {
+                mSharedParams = view;
                 if (mLockedOnce) {
                     mSharedParams->apoSampleRate = mSampleRate;
                 }
@@ -831,7 +916,18 @@ void CViPER4WindowsMFX::TryOpenSharedMemory() {
                     mSharedParams, mSharedParams->apoVersionString
                 );
             } else {
-                ViPERLogLevel("ERROR", "SHM", "MapViewOfFile(Params) failed: err=%lu", GetLastError());
+                if (view) {
+                    ViPERLogLevel(
+                        "ERROR",
+                        "SHM",
+                        "Rejected Params SHM: untrusted owner/DACL/backing or undersized view"
+                    );
+                    UnmapViewOfFile(view);
+                } else {
+                    ViPERLogLevel(
+                        "ERROR", "SHM", "MapViewOfFile(Params) failed: err=%lu", GetLastError()
+                    );
+                }
                 CloseHandle(mMapFile);
                 mMapFile = nullptr;
             }
@@ -849,29 +945,52 @@ void CViPER4WindowsMFX::TryOpenSharedMemory() {
 
     if (!mParamEvent) {
         mParamEvent = OpenEventW(SYNCHRONIZE, FALSE, VIPER_EVENT_NAME);
-        if (!mParamEvent) {
-            mParamEvent = CreateEventW(pSa, FALSE, FALSE, VIPER_EVENT_NAME);
+        if (!mParamEvent && hasEventSd) {
+            mParamEvent = CreateEventW(&saEvent, FALSE, FALSE, VIPER_EVENT_NAME);
+            if (!mParamEvent) {
+                mParamEvent = OpenEventW(SYNCHRONIZE, FALSE, VIPER_EVENT_NAME);
+            }
+        }
+        if (!mParamEvent && !mLoggedShmWaiting) {
+            mLoggedShmWaiting = true;
+            ViPERLogLevel(
+                "WARN",
+                "SHM",
+                "Could not open or create %ls (err=%lu)",
+                VIPER_EVENT_NAME,
+                GetLastError()
+            );
         }
     }
     if (!mBulkData) {
         if (!mBulkMapFile) {
-            mBulkMapFile = OpenFileMappingW(FILE_MAP_READ, FALSE, VIPER_BULK_SHM_NAME);
-            if (!mBulkMapFile) {
+            mBulkMapFile = OpenFileMappingW(
+                FILE_MAP_READ | READ_CONTROL, FALSE, VIPER_BULK_SHM_NAME
+            );
+            if (!mBulkMapFile && hasBulkSd) {
                 mBulkMapFile = CreateFileMappingW(
                     INVALID_HANDLE_VALUE,
-                    pSa,
+                    &saBulk,
                     PAGE_READWRITE,
                     0,
                     VIPER_BULK_SHM_SIZE,
                     VIPER_BULK_SHM_NAME
                 );
+                if (!mBulkMapFile) {
+                    mBulkMapFile = OpenFileMappingW(
+                        FILE_MAP_READ | READ_CONTROL, FALSE, VIPER_BULK_SHM_NAME
+                    );
+                }
             }
         }
         if (mBulkMapFile) {
-            mBulkData = static_cast<const uint8_t *>(
+            const auto *view = static_cast<const uint8_t *>(
                 MapViewOfFile(mBulkMapFile, FILE_MAP_READ, 0, 0, VIPER_BULK_SHM_SIZE)
             );
-            if (mBulkData) {
+            if (view && viper_ipc_sec::VerifyKernelSectionSecurity(
+                            mBulkMapFile, view, VIPER_BULK_SHM_SIZE
+                        )) {
+                mBulkData = view;
                 // Force fresh load of all 4 persistent slots for this APO instance!
                 for (uint32_t i = 0; i < VIPER_BULK_SLOT_COUNT; ++i) {
                     mLastBulkSlotSeq[i].store(0, std::memory_order_release);
@@ -880,9 +999,18 @@ void CViPER4WindowsMFX::TryOpenSharedMemory() {
                     "INFO", "BulkData", "Connected to BulkData v2 persistent 8MB mapping (%p)", mBulkData
                 );
             } else {
-                ViPERLogLevel(
-                    "ERROR", "BulkData", "MapViewOfFile(BulkData_v2) failed: err=%lu", GetLastError()
-                );
+                if (view) {
+                    ViPERLogLevel(
+                        "ERROR",
+                        "BulkData",
+                        "Rejected BulkData_v2 SHM: untrusted owner/DACL/backing or undersized view"
+                    );
+                    UnmapViewOfFile(view);
+                } else {
+                    ViPERLogLevel(
+                        "ERROR", "BulkData", "MapViewOfFile(BulkData_v2) failed: err=%lu", GetLastError()
+                    );
+                }
                 CloseHandle(mBulkMapFile);
                 mBulkMapFile = nullptr;
             }
@@ -890,14 +1018,27 @@ void CViPER4WindowsMFX::TryOpenSharedMemory() {
     }
     if (!mBulkEvent) {
         mBulkEvent = OpenEventW(SYNCHRONIZE, FALSE, VIPER_BULK_EVENT_NAME);
-        if (!mBulkEvent) {
-            mBulkEvent = CreateEventW(pSa, FALSE, FALSE, VIPER_BULK_EVENT_NAME);
+        if (!mBulkEvent && hasEventSd) {
+            mBulkEvent = CreateEventW(&saEvent, FALSE, FALSE, VIPER_BULK_EVENT_NAME);
+            if (!mBulkEvent) {
+                mBulkEvent = OpenEventW(SYNCHRONIZE, FALSE, VIPER_BULK_EVENT_NAME);
+            }
+        }
+        if (!mBulkEvent && !mLoggedShmWaiting) {
+            mLoggedShmWaiting = true;
+            ViPERLogLevel(
+                "WARN",
+                "BulkData",
+                "Could not open or create %ls (err=%lu)",
+                VIPER_BULK_EVENT_NAME,
+                GetLastError()
+            );
         }
     }
 
-    if (hasSd && sa.lpSecurityDescriptor) {
-        LocalFree(sa.lpSecurityDescriptor);
-    }
+    if (hasParamsSd && saParams.lpSecurityDescriptor) LocalFree(saParams.lpSecurityDescriptor);
+    if (hasBulkSd && saBulk.lpSecurityDescriptor) LocalFree(saBulk.lpSecurityDescriptor);
+    if (hasEventSd && saEvent.lpSecurityDescriptor) LocalFree(saEvent.lpSecurityDescriptor);
 }
 
 void CViPER4WindowsMFX::CloseSharedMemory() {
@@ -1021,12 +1162,14 @@ void CViPER4WindowsMFX::CheckAndApplyParams() {
 void CViPER4WindowsMFX::PublishLiveprogConsole(const LiveprogCompileReport &report) {
     if (!mLiveprogConsole) return;
 
+    std::lock_guard<std::mutex> lock(g_liveprogConsoleMutex);
+
     InterlockedIncrement(reinterpret_cast<volatile LONG *>(&mLiveprogConsole->writeSeq));
     MemoryBarrier();
 
     mLiveprogConsole->magic = VIPER_LIVEPROG_CONSOLE_MAGIC;
     mLiveprogConsole->version = 1;
-    mLiveprogConsole->compileSeq = ++mCompileSeqCounter;
+    InterlockedIncrement(reinterpret_cast<volatile LONG *>(&mLiveprogConsole->compileSeq));
     mLiveprogConsole->statusCode = report.statusCode;
     mLiveprogConsole->initTimeUs = report.initTimeUs;
     mLiveprogConsole->compileTimeUs = report.compileTimeUs;

@@ -6,8 +6,10 @@ import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/utils/monitor_mode_labels.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
+import 'package:viper4windows/widgets/number_input_dialog.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
 import 'package:viper4windows/widgets/studio_slider.dart';
 import 'package:viper4windows/widgets/studio_text_cache.dart';
@@ -277,9 +279,12 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
           : -70.0;
       final gr = _smoothGrDb;
 
-      final tpText = tpMax <= -69.5
-          ? '-∞'
-          : '${tpMax >= 0 ? "+" : ""}${tpMax.toStringAsFixed(1)}';
+      final tpText = formatSignedDb(
+        tpMax,
+        decimals: 1,
+        suffix: '',
+        floorInfinityDb: -69.5,
+      );
       final lufsText = lufs <= -69.5 ? '-∞' : lufs.toStringAsFixed(1);
       final grText = gr < 0.05 ? '0.0' : '-${gr.toStringAsFixed(1)}';
       final tpHot = tpMax > -0.3;
@@ -417,11 +422,11 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
     final outDb = outVol == 0 ? -60.0 : 20.0 * math.log(outVol / 100.0) / math.ln10;
     final outStr = outVol == 0
         ? '-∞'
-        : '${outDb >= 0 ? "+" : ""}${outDb.toStringAsFixed(1)}';
+        : formatSignedDb(outDb, decimals: 1, suffix: '');
 
     final lim = state.active.out.limiter.clamp(30, 100);
     final limDb = 20.0 * math.log(lim / 100.0) / math.ln10;
-    final limStr = limDb.toStringAsFixed(1);
+    final limStr = formatSignedDb(limDb, decimals: 1, suffix: '');
 
     final isMuted = widget.systemVolume <= 0.001;
     final monName = monitorModeName(state.monitorMode);
@@ -430,16 +435,37 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        // Output Gain Trim
+        // Output Gain Trim (0..200 -> 100 == exact neutral 0.0 dB)
         _miniTrimRow(
           label: 'OUT',
           valueStr: '${outStr}dB',
           value: outVol.toDouble(),
           min: 0,
           max: 200,
+          divisions: 200,
+          defaultValue: 100.0,
           showCenterTick: true,
           onChanged: state.masterEnabled
               ? (v) => state.update((s) => s.out.volume = v.round())
+              : null,
+          onEditValue: state.masterEnabled
+              ? () => NumberInputDialog.show(
+                    context,
+                    label: 'Output Gain',
+                    value: outVol == 0 ? -60.0 : outDb,
+                    min: -60.0,
+                    max: 6.0,
+                    decimals: 1,
+                    unit: 'dB',
+                    onCommit: (db) {
+                      final pct = db <= -59.9
+                          ? 0
+                          : (100.0 * math.pow(10.0, db / 20.0))
+                              .round()
+                              .clamp(0, 200);
+                      state.update((s) => s.out.volume = pct);
+                    },
+                  )
               : null,
         ),
         const SizedBox(height: 3),
@@ -450,8 +476,27 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
           value: lim.toDouble(),
           min: 30,
           max: 100,
+          divisions: 70,
+          defaultValue: 100.0,
           onChanged: state.masterEnabled
               ? (v) => state.update((s) => s.out.limiter = v.round())
+              : null,
+          onEditValue: state.masterEnabled
+              ? () => NumberInputDialog.show(
+                    context,
+                    label: 'Limiter Ceiling',
+                    value: limDb,
+                    min: -10.5,
+                    max: 0.0,
+                    decimals: 1,
+                    unit: 'dB',
+                    onCommit: (db) {
+                      final pct = (100.0 * math.pow(10.0, db / 20.0))
+                          .round()
+                          .clamp(30, 100);
+                      state.update((s) => s.out.limiter = pct);
+                    },
+                  )
               : null,
         ),
         const SizedBox(height: 5),
@@ -679,8 +724,11 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
     required double value,
     required double min,
     required double max,
+    int? divisions,
+    double? defaultValue,
     bool showCenterTick = false,
     required ValueChanged<double>? onChanged,
+    VoidCallback? onEditValue,
   }) {
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -704,19 +752,29 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
             Flexible(
               child: Align(
                 alignment: Alignment.centerRight,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerRight,
-                  child: Text(
-                    valueStr,
-                    maxLines: 1,
-                    softWrap: false,
-                    style: TextStyle(
-                      fontFamily: 'Consolas',
-                      fontSize: 8.5,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      color: AppColors.enabledText,
+                child: StudioPressable(
+                  onPressed: onEditValue,
+                  tooltip: onEditValue != null
+                      ? 'Click to type exact $label value (or double-click slider / press 0 to reset)'
+                      : null,
+                  semanticLabel: 'Edit $label ($valueStr)',
+                  focusBorderRadius: BorderRadius.circular(2),
+                  builder: (_, hovered, _, _) => FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      valueStr,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: 8.5,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        color: hovered && onEditValue != null
+                            ? AppColors.accentText
+                            : AppColors.enabledText,
+                      ),
                     ),
                   ),
                 ),
@@ -728,6 +786,8 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
           value: value.clamp(min, max),
           min: min,
           max: max,
+          divisions: divisions,
+          defaultValue: defaultValue,
           height: 15,
           thumbRadius: 4.6,
           showCenterTick: showCenterTick,

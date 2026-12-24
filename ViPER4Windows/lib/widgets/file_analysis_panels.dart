@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/utils/convolver_analyzer.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/utils/ddc_math.dart';
 import 'package:viper4windows/widgets/ddc_response_plot.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
@@ -160,7 +161,7 @@ class _DdcInlineAnalysisPanelState extends State<DdcInlineAnalysisPanel> {
         _statChip('RATES', srLabel),
         _statChip(
           'PEAK BOOST',
-          '${res.peakBoostDb >= 0 ? "+" : ""}${res.peakBoostDb.toStringAsFixed(1)} dB @ ${_fmtHz(res.peakBoostFreqHz)}',
+          '${formatSignedDb(res.peakBoostDb)} @ ${_fmtHz(res.peakBoostFreqHz)}',
         ),
         _statChip(
           'PEAK CUT',
@@ -417,7 +418,7 @@ class _ConvolverInlineAnalysisPanelState
         _statChip('PEAK', '${res.peakDbfs.toStringAsFixed(1)} dBFS @ ${res.peakTimeMs.toStringAsFixed(1)} ms'),
         _statChip('RMS', '${res.rmsDbfs.toStringAsFixed(1)} dBFS'),
         _statChip('CREST', '${res.crestFactorDb.toStringAsFixed(1)} dB'),
-        _statChip('IR GAIN', '${res.integratedGainDb >= 0 ? "+" : ""}${res.integratedGainDb.toStringAsFixed(1)} dB'),
+        _statChip('IR GAIN', formatSignedDb(res.integratedGainDb)),
         _statChip('EST RT60', '${res.estimatedRt60Ms.toStringAsFixed(0)} ms'),
         _statChip('PHASE', res.phaseType, accentColor: phaseCol),
         _statChip('SIZE', '${(res.fileSizeBytes / 1024).toStringAsFixed(1)} KB'),

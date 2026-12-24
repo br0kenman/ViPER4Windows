@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart'
 import 'package:provider/provider.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/shared_stats_service.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
 import 'package:viper4windows/utils/ddc_math.dart';
@@ -856,7 +857,7 @@ class _SignalChainScreenState extends State<SignalChainScreen> {
           ),
           _propRow(
             'Peak:',
-            '${analysis.peakGainDb >= 0 ? "+" : ""}${analysis.peakGainDb.toStringAsFixed(1)} dB',
+            formatSignedDb(analysis.peakGainDb),
           ),
           _propRow('Latency:', '${latencyMs.toStringAsFixed(1)} ms'),
           _propRow('Rate:', '${(sr / 1000.0).toStringAsFixed(1)} kHz'),

@@ -22,6 +22,7 @@ class LabeledSlider extends StatelessWidget {
   final double Function(double display)? fromDisplay;
   final bool editable;
   final bool showCenterTick;
+  final double? defaultValue;
 
   const LabeledSlider({
     super.key,
@@ -42,6 +43,7 @@ class LabeledSlider extends StatelessWidget {
     this.fromDisplay,
     this.editable = true,
     this.showCenterTick = false,
+    this.defaultValue,
   });
 
   @override
@@ -78,6 +80,7 @@ class LabeledSlider extends StatelessWidget {
               max: max,
               divisions: divisions,
               showCenterTick: showCenterTick,
+              defaultValue: defaultValue,
               semanticLabel: label,
               onChanged: enabled ? onChanged : null,
               onChangeEnd: enabled ? onChangeEnd : null,

@@ -322,10 +322,12 @@ class ThemeController extends ChangeNotifier {
       if (id is String) {
         final theme = ViperTheme.byId(id);
         if (theme != null) {
+          final changed = !identical(theme, _current);
           _current = theme;
           if (theme.id != id) {
             settings.syncCanonicalAuxKeys({settingsKey: theme.id});
           }
+          if (changed) notifyListeners();
           _log.info('Theme loaded: ${theme.name}');
         } else {
           _log.warning('Unknown themeId "$id", using default');

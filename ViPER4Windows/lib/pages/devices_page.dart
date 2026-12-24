@@ -5,6 +5,8 @@ import 'package:viper4windows/models/device_settings.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/widgets/glass_card.dart';
+import 'package:viper4windows/widgets/locked_text_width.dart';
 import 'package:viper4windows/widgets/rack_grid.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
 
@@ -40,6 +42,14 @@ class _DevicesPageState extends State<DevicesPage> {
   ) {
     final controller = TextEditingController(text: currentName);
     final l = S.of(context)!;
+    void submitRename(BuildContext ctx) {
+      final newName = controller.text.trim();
+      if (newName.isNotEmpty) {
+        state.renameDevice(deviceId, newName);
+      }
+      Navigator.pop(ctx);
+    }
+
     showDialog(
       context: context,
       barrierDismissible: true,
@@ -50,17 +60,12 @@ class _DevicesPageState extends State<DevicesPage> {
           controller: controller,
           placeholder: l.deviceRenameHint,
           autofocus: true,
+          onSubmitted: (_) => submitRename(ctx),
         ),
         actions: [
           Button(child: Text(l.cancel), onPressed: () => Navigator.pop(ctx)),
           FilledButton(
-            onPressed: () {
-              final newName = controller.text.trim();
-              if (newName.isNotEmpty) {
-                state.renameDevice(deviceId, newName);
-              }
-              Navigator.pop(ctx);
-            },
+            onPressed: () => submitRename(ctx),
             child: Text(l.save),
           ),
         ],
@@ -71,9 +76,17 @@ class _DevicesPageState extends State<DevicesPage> {
   @override
   Widget build(BuildContext context) {
     ViperThemeScope.of(context);
-    final state = context.watch<ViperState>();
+    final state = context.read<ViperState>();
+    final autoRemember = context.select<ViperState, bool>(
+      (s) => s.autoRememberEndpointProfile,
+    );
+    final currentDeviceId = context.select<ViperState, String>(
+      (s) => s.currentDeviceId,
+    );
+    final devices = context.select<ViperState, List<Map<String, dynamic>>>(
+      (s) => s.deviceList,
+    );
     final l = S.of(context)!;
-    final devices = state.deviceList;
 
     return ScaffoldPage.scrollable(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
@@ -83,6 +96,66 @@ class _DevicesPageState extends State<DevicesPage> {
           subtitle:
               'Per-endpoint audio profiles automatically switched when changing DACs or outputs',
         ),
+        GlassCard(
+          key: const ValueKey('auto_remember_endpoint_card'),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Auto-Remember Profile per Audio Endpoint',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.enabledText,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Automatically saves and restores your Headphone/Speaker mode, active preset, and DSP settings when switching between USB DAC, Bluetooth, or HDMI outputs.',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AppColors.subtitleText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              LockedTextWidth(
+                sizerSamples: const ['ON', 'OFF'],
+                alignment: Alignment.centerRight,
+                style: const TextStyle(
+                  fontFamily: 'Consolas',
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                ),
+                child: Text(
+                  autoRemember ? 'ON' : 'OFF',
+                  style: TextStyle(
+                    fontFamily: 'Consolas',
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: autoRemember
+                        ? AppColors.accentText
+                        : AppColors.subtitleText,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ToggleSwitch(
+                key: const ValueKey('auto_remember_endpoint_toggle'),
+                checked: autoRemember,
+                onChanged: state.setAutoRememberEndpointProfile,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
         if (devices.isEmpty)
           Container(
             padding: const EdgeInsets.all(16),
@@ -114,17 +187,29 @@ class _DevicesPageState extends State<DevicesPage> {
             ),
           )
         else
-          for (final device in devices) _buildDeviceRow(state, device, l),
+          for (final device in devices)
+            _buildDeviceRow(state, device, l, currentDeviceId),
       ],
     );
   }
 
-  Widget _buildDeviceRow(ViperState state, Map<String, dynamic> device, S l) {
+  Widget _buildDeviceRow(
+    ViperState state,
+    Map<String, dynamic> device,
+    S l,
+    String currentDeviceId,
+  ) {
     final deviceId = device['deviceId'] as String? ?? '';
     final deviceName = device['deviceName'] as String? ?? deviceId;
-    final isHeadphone = device['isHeadphone'] as bool? ?? true;
-    final lastConnected = device['lastConnected'] as int?;
-    final isActive = deviceId == state.currentDeviceId;
+    final rawFx = device['fxType'];
+    final savedFx = rawFx is num ? rawFx.toInt() : null;
+    final isHeadphone = savedFx != null
+        ? (savedFx == 0)
+        : (device['isHeadphone'] as bool? ?? true);
+    final savedPreset = (device['activePresetName'] as String?) ?? '';
+    final rawLast = device['lastConnected'];
+    final lastConnected = rawLast is num ? rawLast.toInt() : null;
+    final isActive = deviceId == currentDeviceId;
     final isBuiltIn =
         deviceId == DeviceInfo.defaultSpeaker ||
         deviceId == DeviceInfo.defaultWired;
@@ -201,6 +286,8 @@ class _DevicesPageState extends State<DevicesPage> {
                   l.deviceLabelType,
                   isHeadphone ? l.headphone : l.speaker,
                 ),
+                if (savedPreset.isNotEmpty)
+                  _infoRow('Preset', savedPreset),
                 _infoRow(l.deviceLabelId, deviceId),
                 _infoRow(
                   l.deviceLabelLastUsed,

@@ -23,6 +23,46 @@ import 'package:viper4windows/services/studio_automation_service.dart';
 import 'package:viper4windows/services/v4a_preset_converter.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
 import 'package:viper4windows/utils/eel_parser.dart';
+import 'package:viper4windows/widgets/visualizer_prefs.dart';
+
+int _safeInt(dynamic v, int fallback, {int? min, int? max}) {
+  if (v is! num || !v.isFinite) return fallback;
+  final i = v.round();
+  if (min != null && max != null) return i.clamp(min, max);
+  return i;
+}
+
+double _safeDouble(dynamic v, double fallback, {double? min, double? max}) {
+  if (v is! num || !v.isFinite) return fallback;
+  final d = v.toDouble();
+  if (min != null && max != null) return d.clamp(min, max).toDouble();
+  return d;
+}
+
+List<int> _safeFixedIntList(
+  dynamic raw,
+  List<int> defaults, {
+  int? min,
+  int? max,
+}) {
+  final out = List<int>.from(defaults);
+  if (raw is! List) return out;
+  final count = raw.length < out.length ? raw.length : out.length;
+  for (int i = 0; i < count; i++) {
+    out[i] = _safeInt(raw[i], out[i], min: min, max: max);
+  }
+  return out;
+}
+
+List<bool> _safeFixedBoolList(dynamic raw, List<bool> defaults) {
+  final out = List<bool>.from(defaults);
+  if (raw is! List) return out;
+  final count = raw.length < out.length ? raw.length : out.length;
+  for (int i = 0; i < count; i++) {
+    if (raw[i] is bool) out[i] = raw[i] as bool;
+  }
+  return out;
+}
 
 
 final _log = AppLogger('ViperState');
@@ -224,13 +264,13 @@ class PeqBand {
       };
 
   factory PeqBand.fromJson(Map<String, dynamic> j) => PeqBand(
-        frequency: (j['f'] as num).toDouble(),
-        gain: (j['g'] as num).toDouble(),
-        q: (j['q'] as num).toDouble(),
-        typeIndex: (j['t'] as int).clamp(0, 8),
-        channelMode: ((j['cm'] as int?) ?? 0).clamp(0, 4),
-        enabled: (j['en'] as bool?) ?? true,
-        slope: ((j['sl'] as int?) ?? 0).clamp(0, 4),
+        frequency: _safeDouble(j['f'], 1000.0, min: 10.0, max: 24000.0),
+        gain: _safeDouble(j['g'], 0.0, min: -36.0, max: 36.0),
+        q: _safeDouble(j['q'], 1.0, min: 0.1, max: 30.0),
+        typeIndex: _safeInt(j['t'], 5, min: 0, max: 8),
+        channelMode: _safeInt(j['cm'], 0, min: 0, max: 4),
+        enabled: j['en'] is bool ? j['en'] as bool : true,
+        slope: _safeInt(j['sl'], 0, min: 0, max: 4),
       );
 }
 
@@ -275,14 +315,22 @@ class EqState {
       };
 
   void loadFromJson(Map<String, dynamic> j) {
-    enabled = j['peqEnabled'] as bool? ?? enabled;
-    phaseMode = (j['peqPhaseMode'] as int? ?? phaseMode).clamp(0, 2);
-    gainScalePct = (j['peqGainScalePct'] as int? ?? gainScalePct).clamp(-200, 200);
-    autoGain = j['peqAutoGain'] as bool? ?? autoGain;
-    invertCurve = j['peqInvertCurve'] as bool? ?? invertCurve;
+    enabled = j['peqEnabled'] is bool ? j['peqEnabled'] as bool : enabled;
+    phaseMode = _safeInt(j['peqPhaseMode'], phaseMode, min: 0, max: 2);
+    gainScalePct = _safeInt(
+      j['peqGainScalePct'],
+      gainScalePct,
+      min: -200,
+      max: 200,
+    );
+    autoGain = j['peqAutoGain'] is bool ? j['peqAutoGain'] as bool : autoGain;
+    invertCurve =
+        j['peqInvertCurve'] is bool ? j['peqInvertCurve'] as bool : invertCurve;
     if (j['peqBands'] is List) {
       peqBands = (j['peqBands'] as List)
-          .map((e) => PeqBand.fromJson(e as Map<String, dynamic>))
+          .whereType<Map<String, dynamic>>()
+          .take(10)
+          .map(PeqBand.fromJson)
           .toList();
     }
   }
@@ -728,81 +776,25 @@ class MultibandCompressorState {
   };
 
   void loadFromJson(Map<String, dynamic> j) {
-    enabled = j['mbcEnabled'] as bool? ?? enabled;
-    if (j['mbcThresholds'] is List) {
-      thresholds = (j['mbcThresholds'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
-    if (j['mbcRatios'] is List) {
-      ratios = (j['mbcRatios'] as List).map((e) => (e as num).toInt()).toList();
-    }
-    if (j['mbcKnees'] is List) {
-      knees = (j['mbcKnees'] as List).map((e) => (e as num).toInt()).toList();
-    }
-    if (j['mbcAutoKnees'] is List) {
-      autoKnees = (j['mbcAutoKnees'] as List).map((e) => e as bool).toList();
-    }
-    if (j['mbcGains'] is List) {
-      gains = (j['mbcGains'] as List).map((e) => (e as num).toInt()).toList();
-    }
-    if (j['mbcAutoGains'] is List) {
-      autoGains = (j['mbcAutoGains'] as List).map((e) => e as bool).toList();
-    }
-    if (j['mbcAttacks'] is List) {
-      attacks = (j['mbcAttacks'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
-    if (j['mbcAutoAttacks'] is List) {
-      autoAttacks = (j['mbcAutoAttacks'] as List)
-          .map((e) => e as bool)
-          .toList();
-    }
-    if (j['mbcReleases'] is List) {
-      releases = (j['mbcReleases'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
-    if (j['mbcAutoReleases'] is List) {
-      autoReleases = (j['mbcAutoReleases'] as List)
-          .map((e) => e as bool)
-          .toList();
-    }
-    if (j['mbcKneeMultis'] is List) {
-      kneeMultis = (j['mbcKneeMultis'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
-    if (j['mbcMaxAttacks'] is List) {
-      maxAttacks = (j['mbcMaxAttacks'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
-    if (j['mbcMaxReleases'] is List) {
-      maxReleases = (j['mbcMaxReleases'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
-    if (j['mbcCrests'] is List) {
-      crests = (j['mbcCrests'] as List).map((e) => (e as num).toInt()).toList();
-    }
-    if (j['mbcAdapts'] is List) {
-      adapts = (j['mbcAdapts'] as List).map((e) => (e as num).toInt()).toList();
-    }
-    if (j['mbcNoClips'] is List) {
-      noClips = (j['mbcNoClips'] as List).map((e) => e as bool).toList();
-    }
-    if (j['mbcBandEnables'] is List) {
-      bandEnables = (j['mbcBandEnables'] as List)
-          .map((e) => e as bool)
-          .toList();
-    }
-    if (j['mbcCrossovers'] is List) {
-      crossovers = (j['mbcCrossovers'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
+    enabled = j['mbcEnabled'] is bool ? j['mbcEnabled'] as bool : enabled;
+    thresholds = _safeFixedIntList(j['mbcThresholds'], thresholds, min: -60, max: 0);
+    ratios = _safeFixedIntList(j['mbcRatios'], ratios, min: 0, max: 100);
+    knees = _safeFixedIntList(j['mbcKnees'], knees, min: 0, max: 100);
+    autoKnees = _safeFixedBoolList(j['mbcAutoKnees'], autoKnees);
+    gains = _safeFixedIntList(j['mbcGains'], gains, min: 0, max: 100);
+    autoGains = _safeFixedBoolList(j['mbcAutoGains'], autoGains);
+    attacks = _safeFixedIntList(j['mbcAttacks'], attacks, min: 0, max: 100);
+    autoAttacks = _safeFixedBoolList(j['mbcAutoAttacks'], autoAttacks);
+    releases = _safeFixedIntList(j['mbcReleases'], releases, min: 0, max: 100);
+    autoReleases = _safeFixedBoolList(j['mbcAutoReleases'], autoReleases);
+    kneeMultis = _safeFixedIntList(j['mbcKneeMultis'], kneeMultis, min: 0, max: 100);
+    maxAttacks = _safeFixedIntList(j['mbcMaxAttacks'], maxAttacks, min: 0, max: 100);
+    maxReleases = _safeFixedIntList(j['mbcMaxReleases'], maxReleases, min: 0, max: 200);
+    crests = _safeFixedIntList(j['mbcCrests'], crests, min: 0, max: 100);
+    adapts = _safeFixedIntList(j['mbcAdapts'], adapts, min: 0, max: 100);
+    noClips = _safeFixedBoolList(j['mbcNoClips'], noClips);
+    bandEnables = _safeFixedBoolList(j['mbcBandEnables'], bandEnables);
+    crossovers = _safeFixedIntList(j['mbcCrossovers'], crossovers, min: 20, max: 20000);
   }
 }
 
@@ -842,37 +834,15 @@ class DynamicEqState {
   };
 
   void loadFromJson(Map<String, dynamic> j) {
-    enabled = j['dynEqEnabled'] as bool? ?? enabled;
-    bandCount = j['dynEqBandCount'] as int? ?? bandCount;
-    if (j['dynEqFreqs'] is List) {
-      freqs = (j['dynEqFreqs'] as List).map((e) => (e as num).toInt()).toList();
-    }
-    if (j['dynEqQs'] is List) {
-      qs = (j['dynEqQs'] as List).map((e) => (e as num).toInt()).toList();
-    }
-    if (j['dynEqGains'] is List) {
-      gains = (j['dynEqGains'] as List).map((e) => (e as num).toInt()).toList();
-    }
-    if (j['dynEqThresholds'] is List) {
-      thresholds = (j['dynEqThresholds'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
-    if (j['dynEqAttacks'] is List) {
-      attacks = (j['dynEqAttacks'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
-    if (j['dynEqReleases'] is List) {
-      releases = (j['dynEqReleases'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
-    if (j['dynEqFilterTypes'] is List) {
-      filterTypes = (j['dynEqFilterTypes'] as List)
-          .map((e) => (e as num).toInt())
-          .toList();
-    }
+    enabled = j['dynEqEnabled'] is bool ? j['dynEqEnabled'] as bool : enabled;
+    bandCount = _safeInt(j['dynEqBandCount'], bandCount, min: 1, max: 8);
+    freqs = _safeFixedIntList(j['dynEqFreqs'], freqs, min: 20, max: 20000);
+    qs = _safeFixedIntList(j['dynEqQs'], qs, min: 10, max: 1000);
+    gains = _safeFixedIntList(j['dynEqGains'], gains, min: -240, max: 240);
+    thresholds = _safeFixedIntList(j['dynEqThresholds'], thresholds, min: -600, max: 0);
+    attacks = _safeFixedIntList(j['dynEqAttacks'], attacks, min: 1, max: 500);
+    releases = _safeFixedIntList(j['dynEqReleases'], releases, min: 5, max: 2000);
+    filterTypes = _safeFixedIntList(j['dynEqFilterTypes'], filterTypes, min: 0, max: 7);
   }
 }
 
@@ -1019,12 +989,18 @@ class LiveprogState {
   };
 
   void loadFromJson(Map<String, dynamic> j) {
-    enabled = j['liveprogEnabled'] as bool? ?? enabled;
-    selectedScriptPath = j['selectedScriptPath'] as String? ?? '';
+    enabled = j['liveprogEnabled'] is bool ? j['liveprogEnabled'] as bool : enabled;
+    selectedScriptPath =
+        j['selectedScriptPath'] is String ? j['selectedScriptPath'] as String : '';
     if (j['paramValues'] is Map) {
-      paramValues = (j['paramValues'] as Map).map(
-        (k, v) => MapEntry(k as String, (v as num).toDouble()),
-      );
+      final cleaned = <String, double>{};
+      for (final entry in (j['paramValues'] as Map).entries) {
+        final v = entry.value;
+        if (entry.key is String && v is num && v.isFinite) {
+          cleaned[entry.key as String] = v.toDouble();
+        }
+      }
+      paramValues = cleaned;
     } else {
       paramValues = {};
     }
@@ -1097,13 +1073,15 @@ class OutputState {
   };
 
   void loadFromJson(Map<String, dynamic> j) {
-    volume = j['outputVolume'] as int? ?? volume;
-    channelPan = j['channelPan'] as int? ?? channelPan;
+    volume = _safeInt(j['outputVolume'], volume, min: 0, max: 200);
+    channelPan = _safeInt(j['channelPan'], channelPan, min: -100, max: 100);
     // Clamp to the GUI slider range (30..100): limiter=0 from a hand-edited
     // or corrupt profile causes a 0/0 NaN in the APO SoftwareLimiter.
-    limiter = (j['limiter'] as int? ?? limiter).clamp(30, 100);
-    truePeakLimiter = j['truePeakLimiter'] as bool? ?? truePeakLimiter;
-    ditherMode = (j['ditherMode'] as int? ?? ditherMode).clamp(0, 3);
+    limiter = _safeInt(j['limiter'], limiter, min: 30, max: 100);
+    truePeakLimiter = j['truePeakLimiter'] is bool
+        ? j['truePeakLimiter'] as bool
+        : truePeakLimiter;
+    ditherMode = _safeInt(j['ditherMode'], ditherMode, min: 0, max: 3);
   }
 }
 
@@ -1337,6 +1315,17 @@ class ViperState extends ChangeNotifier {
   int _convolverLoadGen = 0;
   String? _lastBulkError;
   ProfileFileType? _lastBulkErrorType;
+  int _missingAssetNoticeSeq = 0;
+  int lastShownMissingAssetId = 0;
+  final ValueNotifier<({int id, String title, String detail})?>
+      missingAssetNotifier = ValueNotifier(null);
+  final ValueNotifier<int> backupRestoreRevision = ValueNotifier<int>(0);
+  Timer? _presetBulkDebounceTimer;
+  final Set<int> _pendingDebouncedBulkSlots = <int>{};
+  List<Map<String, dynamic>>? _deviceListCache;
+  @visibleForTesting
+  int bulkReloadDispatchCount = 0;
+  bool _autoRememberEndpointProfile = true;
   bool _syncedWithLiveApo = false;
   bool _settingsLoaded = false;
 
@@ -1437,7 +1426,7 @@ class ViperState extends ChangeNotifier {
     bool apoConnected = true,
     bool apoProcessing = true,
     int apoSampleRate = 192000,
-    String apoVersion = '2.1.1',
+    String apoVersion = '2.1.2',
   }) : _shm = SharedMemoryService(),
        _settings = settings ?? SettingsService.inMemory(),
        _fileManager = fileManager ?? ProfileFileManager.inMemory(),
@@ -1713,9 +1702,33 @@ class ViperState extends ChangeNotifier {
     }
   }
 
+  void _cancelDebouncedBulkSlot(int slot) {
+    _pendingDebouncedBulkSlots.remove(slot);
+    if (_pendingDebouncedBulkSlots.isEmpty) {
+      _presetBulkDebounceTimer?.cancel();
+      _presetBulkDebounceTimer = null;
+    }
+  }
+
+  /// Cancels pending save/debounce timers prior to overwriting AppData during
+  /// a Studio Backup restore so stale pre-restore state cannot race disk writes.
+  void cancelPendingTimersForRestore() {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    _presetBulkDebounceTimer?.cancel();
+    _presetBulkDebounceTimer = null;
+    _pendingDebouncedBulkSlots.clear();
+    _liveprogDebounceTimer?.cancel();
+    _liveprogDebounceTimer = null;
+    _pendingLiveprogScript = null;
+  }
+
   void switchAbSlot(int targetSlot) {
     final slot = targetSlot == 1 ? 1 : 0;
     if (slot == _abActiveSlot) return;
+    _presetBulkDebounceTimer?.cancel();
+    _presetBulkDebounceTimer = null;
+    _pendingDebouncedBulkSlots.clear();
 
     // Save current live DSP state into the slot we're leaving.
     if (_abActiveSlot == 0) {
@@ -1819,6 +1832,30 @@ class ViperState extends ChangeNotifier {
   ConvolverKernelMeta? get convolverMeta => _bulk.lastKernelMeta;
   String? get lastBulkError => _lastBulkError;
   ProfileFileType? get lastBulkErrorType => _lastBulkErrorType;
+  bool get autoRememberEndpointProfile => _autoRememberEndpointProfile;
+
+  void setAutoRememberEndpointProfile(bool enabled) {
+    if (_autoRememberEndpointProfile == enabled) return;
+    _autoRememberEndpointProfile = enabled;
+    notifyListeners();
+    _scheduleSave();
+  }
+
+  void _emitMissingAsset(String title, String detail) {
+    if (_disposed) return;
+    missingAssetNotifier.value = (
+      id: ++_missingAssetNoticeSeq,
+      title: title,
+      detail: detail,
+    );
+  }
+
+  void clearMissingAssetNotice() {
+    if (_disposed) return;
+    if (missingAssetNotifier.value != null) {
+      missingAssetNotifier.value = null;
+    }
+  }
 
   void _setBulkError(ProfileFileType? type, String? message) {
     _lastBulkError = message;
@@ -1975,6 +2012,9 @@ class ViperState extends ChangeNotifier {
     _fxType = value;
     final mode = _fxType == 0 ? _headphoneState : _speakerState;
     _loadModeToActive(mode);
+    if (_autoRememberEndpointProfile && _currentDeviceId.isNotEmpty) {
+      _saveCurrentDeviceSettings();
+    }
     pushParams();
     reloadAllBulkData();
     _scheduleSave();
@@ -2013,6 +2053,15 @@ class ViperState extends ChangeNotifier {
         _loadedDdcKey = null;
         _setBulkError(ProfileFileType.ddc, 'DDC file not found: $device');
         _log.warning(_lastBulkError!);
+        if (_active.ddc.enabled) {
+          final presetHint = _activePresetName.isNotEmpty
+              ? ' (preset "$_activePresetName")'
+              : '';
+          _emitMissingAsset(
+            'Missing ViPER-DDC',
+            'File "$device" was not found in DDC/ folder$presetHint.',
+          );
+        }
         notifyListeners();
         return false;
       }
@@ -2039,6 +2088,7 @@ class ViperState extends ChangeNotifier {
         );
       } else {
         _clearBulkError(ProfileFileType.ddc);
+        clearMissingAssetNotice();
       }
       notifyListeners();
       return ok;
@@ -2130,6 +2180,7 @@ class ViperState extends ChangeNotifier {
 
   void setDdcDevice(String device, {bool forceReload = false}) {
     if (!forceReload && _active.ddc.device == device) return;
+    _cancelDebouncedBulkSlot(0);
     _active.ddc.device = device;
     _clearBulkError(ProfileFileType.ddc);
     if (!_headlessTestMode) {
@@ -2180,6 +2231,7 @@ class ViperState extends ChangeNotifier {
 
   void setArbEqLinearPhase(bool linearPhase) {
     if (_active.arbEq.linearPhase == linearPhase) return;
+    _cancelDebouncedBulkSlot(2);
     _active.arbEq.linearPhase = linearPhase;
     if (!_headlessTestMode && _active.arbEq.kernel.isNotEmpty) {
       _syncArbEqSlot();
@@ -2205,6 +2257,7 @@ class ViperState extends ChangeNotifier {
   void loadLiveprogScript(String script, {bool force = false}) {
     if (_disposed) return;
     if (_headlessTestMode && debugLoadLiveprogHandler == null) return;
+    _cancelDebouncedBulkSlot(3);
     // Always cancel any pending stale debounce timer first so A -> B -> A within
     // 120ms cannot let the stale B timer overwrite A in audiodg.exe!
     _liveprogDebounceTimer?.cancel();
@@ -2243,6 +2296,7 @@ class ViperState extends ChangeNotifier {
 
   void setArbEqKernel(String v) {
     if (_active.arbEq.kernel == v) return;
+    _cancelDebouncedBulkSlot(2);
     _active.arbEq.kernel = v;
     if (!_headlessTestMode) {
       _syncArbEqSlot();
@@ -2268,6 +2322,7 @@ class ViperState extends ChangeNotifier {
 
   Future<void> setConvolverKernel(String kernel, {bool forceReload = false}) async {
     if (!forceReload && _active.convolver.kernel == kernel) return;
+    _cancelDebouncedBulkSlot(1);
     _active.convolver.kernel = kernel;
     _clearBulkError(ProfileFileType.kernel);
     // Notify immediately so pickers/labels update without waiting for 192 kHz IR resample!
@@ -2390,14 +2445,23 @@ class ViperState extends ChangeNotifier {
       }
       _loadedKernelKey = ok ? key : null;
       if (!ok) {
-        _setBulkError(
-          ProfileFileType.kernel,
-          prepared.error ??
-              _bulk.lastConvolverError ??
-              'Could not decode IR "$kernelName" (needs 1/2/4-ch WAV or IRS)',
-        );
+        final errMsg = prepared.error ??
+            _bulk.lastConvolverError ??
+            'Could not decode IR "$kernelName" (needs 1/2/4-ch WAV or IRS)';
+        _setBulkError(ProfileFileType.kernel, errMsg);
+        if (_active.convolver.enabled &&
+            errMsg.toLowerCase().contains('not found')) {
+          final presetHint = _activePresetName.isNotEmpty
+              ? ' (preset "$_activePresetName")'
+              : '';
+          _emitMissingAsset(
+            'Missing Convolver IR',
+            'File "$kernelName" was not found in Kernel/ folder$presetHint.',
+          );
+        }
       } else {
         _clearBulkError(ProfileFileType.kernel);
+        clearMissingAssetNotice();
       }
       notifyListeners();
       return (ok: ok, superseded: false);
@@ -2550,14 +2614,15 @@ class ViperState extends ChangeNotifier {
         final detected = device.isHeadphone
             ? OutputDeviceType.headphone
             : OutputDeviceType.speaker;
-        handleDeviceTypeChange(detected);
-      }
-
-      if (_settingsLoaded && device.id != _currentDeviceId && device.id.isNotEmpty) {
-        _saveCurrentDeviceSettings();
-        _currentDeviceId = device.id;
-        _currentDeviceName = device.name;
-        _loadDeviceSettings(device.id, device.isHeadphone);
+        final isNewEndpoint =
+            _settingsLoaded &&
+            device.id != _currentDeviceId &&
+            device.id.isNotEmpty;
+        if (isNewEndpoint) {
+          _handleEndpointSwitched(device.id, device.name, device.isHeadphone);
+        } else if (!_autoRememberEndpointProfile) {
+          handleDeviceTypeChange(detected);
+        }
       }
     }
 
@@ -2654,6 +2719,9 @@ class ViperState extends ChangeNotifier {
   Future<void> saveSettings() async {
     if (_headlessTestMode && !_settings.isInMemory) return;
     _saveActiveToMode();
+    if (_autoRememberEndpointProfile) {
+      _saveCurrentDeviceSettings();
+    }
     final data = <String, dynamic>{
       'masterEnabled': _masterEnabled,
       'fxType': _fxType,
@@ -2663,6 +2731,7 @@ class ViperState extends ChangeNotifier {
       'quickPresetSlots': _quickPresetSlots,
       'autoAppProfilesEnabled': _autoAppProfilesEnabled,
       'appProfileRules': _appProfileRules,
+      'autoRememberEndpointProfile': _autoRememberEndpointProfile,
     };
     await _settings.save(data);
     _log.debug('Settings saved');
@@ -2671,7 +2740,9 @@ class ViperState extends ChangeNotifier {
   void saveSettingsSync() {
     if (_headlessTestMode) return;
     _saveActiveToMode();
-    _saveCurrentDeviceSettings();
+    if (_autoRememberEndpointProfile) {
+      _saveCurrentDeviceSettings();
+    }
     final data = <String, dynamic>{
       'masterEnabled': _masterEnabled,
       'fxType': _fxType,
@@ -2681,6 +2752,7 @@ class ViperState extends ChangeNotifier {
       'quickPresetSlots': _quickPresetSlots,
       'autoAppProfilesEnabled': _autoAppProfilesEnabled,
       'appProfileRules': _appProfileRules,
+      'autoRememberEndpointProfile': _autoRememberEndpointProfile,
     };
     _settings.saveSync(data);
   }
@@ -3057,9 +3129,20 @@ class ViperState extends ChangeNotifier {
     unawaited(refreshFileListsAsync(onlyType: ProfileFileType.preset));
   }
 
-  int loadPreset(String name, {bool? forceCurrentMode}) {
+  int loadPreset(
+    String name, {
+    bool? forceCurrentMode,
+    bool debounceBulk = false,
+  }) {
+    _presetBulkDebounceTimer?.cancel();
+    _presetBulkDebounceTimer = null;
     if (_headlessTestMode || _fileManager.isInMemory) {
       _activePresetName = name;
+      if (debounceBulk) {
+        _scheduleDebouncedBulkReload();
+      } else {
+        reloadAllBulkData();
+      }
       notifyListeners();
       return _fxType;
     }
@@ -3079,18 +3162,21 @@ class ViperState extends ChangeNotifier {
         _headphoneState.mode = 0;
       }
       _activePresetName = name;
+      clearMissingAssetNotice();
       final viewingTarget =
           (targetSpk && _fxType == 1) || (!targetSpk && _fxType == 0);
       if (viewingTarget) {
         final source = targetSpk ? _speakerState : _headphoneState;
         _loadModeToActive(source, notify: false);
-        reloadAllBulkData();
-      }
-      final activeTarget =
-          (targetSpk && _activeDeviceType == 1) ||
-          (!targetSpk && _activeDeviceType == 0);
-      if (activeTarget) {
         pushParams();
+        if (debounceBulk) {
+          _scheduleDebouncedBulkReload();
+        } else {
+          reloadAllBulkData();
+        }
+      }
+      if (_autoRememberEndpointProfile && _currentDeviceId.isNotEmpty) {
+        _saveCurrentDeviceSettings();
       }
       notifyListeners();
       _scheduleSave();
@@ -3104,8 +3190,29 @@ class ViperState extends ChangeNotifier {
     }
   }
 
-  /// Steps to the previous (-1) or next (+1) preset cleanly, matching
-  /// ViPER-DDC and Convolver navigation ergonomics.
+  /// Debounces heavy Convolver (192 kHz Lanczos-3 resampling) & DDC BulkData
+  /// uploads by 100 ms during rapid Next/Prev preset stepping while cancelling
+  /// superseded in-flight loads immediately and leaving manually-edited slots
+  /// untouched.
+  void _scheduleDebouncedBulkReload() {
+    ++_convolverLoadGen;
+    ++_ddcLoadGen;
+    _pendingDebouncedBulkSlots
+      ..clear()
+      ..addAll(const [0, 1, 2, 3]);
+    _presetBulkDebounceTimer?.cancel();
+    _presetBulkDebounceTimer = Timer(const Duration(milliseconds: 100), () {
+      _presetBulkDebounceTimer = null;
+      if (_disposed || _pendingDebouncedBulkSlots.isEmpty) return;
+      final slots = Set<int>.from(_pendingDebouncedBulkSlots);
+      _pendingDebouncedBulkSlots.clear();
+      _reloadSelectedBulkSlots(slots);
+    });
+  }
+
+  /// Steps to the previous (-1) or next (+1) preset cleanly with a 100 ms
+  /// BulkData debounce so rapid preset browsing never stalls on intermediate
+  /// Convolver 192 kHz Lanczos-3 resamples.
   String? stepPreset(int delta) {
     if (_presetFiles.isEmpty) return null;
     final idx = _presetFiles.indexOf(_activePresetName);
@@ -3114,7 +3221,7 @@ class ViperState extends ChangeNotifier {
         : (idx + delta) % _presetFiles.length;
     final safeIdx = nextIdx < 0 ? nextIdx + _presetFiles.length : nextIdx;
     final target = _presetFiles[safeIdx];
-    loadPreset(target);
+    loadPreset(target, debounceBulk: true);
     return target;
   }
 
@@ -3558,6 +3665,9 @@ class ViperState extends ChangeNotifier {
         _quickPresetSlots = (data['quickPresetSlots'] as List).map((e) => e.toString()).toList();
       }
       _autoAppProfilesEnabled = data['autoAppProfilesEnabled'] as bool? ?? _autoAppProfilesEnabled;
+      _autoRememberEndpointProfile =
+          data['autoRememberEndpointProfile'] as bool? ??
+          _autoRememberEndpointProfile;
       if (data['appProfileRules'] is Map) {
         _appProfileRules = (data['appProfileRules'] as Map).map(
           (k, v) => MapEntry(k.toString().toLowerCase(), v.toString()),
@@ -3579,8 +3689,14 @@ class ViperState extends ChangeNotifier {
       _loadModeToActive(activeMode);
       _suppressPush = false;
       _settingsLoaded = true;
-      _ensureDeviceEntry(_currentDeviceId, _activeDeviceType == 0);
-      _loadDeviceSettings(_currentDeviceId, _activeDeviceType == 0);
+      if (_autoRememberEndpointProfile) {
+        _ensureDeviceEntry(_currentDeviceId, _activeDeviceType == 0);
+        _loadDeviceSettings(_currentDeviceId, _activeDeviceType == 0);
+      } else {
+        pushParams();
+        reloadAllBulkData();
+        notifyListeners();
+      }
       _log.info('Settings restored');
     } catch (e) {
       _suppressPush = false;
@@ -3590,72 +3706,188 @@ class ViperState extends ChangeNotifier {
     }
   }
 
-  void _saveCurrentDeviceSettings() {
+  /// Reloads settings, theme, visualizer prefs, presets, endpoint profiles,
+  /// AutoEq profiles, and BulkData after a Studio Backup `.zip` restore completes.
+  Future<void> reloadAfterBackupRestore() async {
+    if (_disposed) return;
+    cancelPendingTimersForRestore();
+    _presetIsHpCache.clear();
+    _presetInfoCache.clear();
+    _deviceListCache = null;
+    await ThemeController.instance.init(_settings);
+    await VisualizerPrefs.instance.reloadFromSettings();
+    await loadSettings();
+    await refreshFileListsAsync();
+    if (_disposed) return;
+    pushParams();
+    reloadAllBulkData(force: true);
+    backupRestoreRevision.value++;
+    notifyListeners();
+  }
+
+  void _handleEndpointSwitched(
+    String deviceId,
+    String deviceName,
+    bool isHeadphone,
+  ) {
+    if (_autoRememberEndpointProfile) {
+      if (_preAutoAppBackup != null) {
+        // Persist the user's baseline profile rather than a temporary per-app override.
+        final savedBaseline = _preAutoAppBackup!;
+        _preAutoAppBackup = null;
+        _activeAutoAppExe = null;
+        _activeAutoAppPreset = null;
+        _saveCurrentDeviceSettings(overrideState: savedBaseline);
+      } else {
+        _saveCurrentDeviceSettings();
+      }
+    } else if (_preAutoAppBackup != null) {
+      _preAutoAppBackup = null;
+      _activeAutoAppExe = null;
+      _activeAutoAppPreset = null;
+    }
+    _currentDeviceId = deviceId;
+    _currentDeviceName = deviceName;
+    if (_autoRememberEndpointProfile) {
+      _loadDeviceSettings(deviceId, isHeadphone);
+    } else {
+      handleDeviceTypeChange(
+        isHeadphone ? OutputDeviceType.headphone : OutputDeviceType.speaker,
+      );
+    }
+  }
+
+  @visibleForTesting
+  void simulateEndpointSwitchForTest(
+    String deviceId,
+    String deviceName,
+    bool isHeadphone,
+  ) {
+    _handleEndpointSwitched(deviceId, deviceName, isHeadphone);
+  }
+
+  void _saveCurrentDeviceSettings({ModeState? overrideState}) {
     if (_currentDeviceId.isEmpty) return;
+    if (_headlessTestMode && !DeviceSettingsManager.hasDirectoryOverride) {
+      return;
+    }
     _saveActiveToMode();
-    final isSpk = _activeDeviceType == 1;
-    final source = isSpk ? _speakerState : _headphoneState;
+    final isSpk = _fxType == 1;
+    final source = overrideState ?? (isSpk ? _speakerState : _headphoneState);
     DeviceSettingsManager.saveDevice(
       _currentDeviceId,
       _currentDeviceName,
       !isSpk,
       source.toJson(),
+      fxType: _fxType,
+      activePresetName: _activePresetName,
     );
+    _deviceListCache = null;
   }
 
   void _loadDeviceSettings(String deviceId, bool isHeadphone) {
+    if (!_autoRememberEndpointProfile) return;
+    if (_headlessTestMode && !DeviceSettingsManager.hasDirectoryOverride) {
+      return;
+    }
     final data = DeviceSettingsManager.loadDevice(deviceId);
-    if (data != null && data['settings'] != null) {
+    if (data != null && data['settings'] is Map<String, dynamic>) {
       final settings = data['settings'] as Map<String, dynamic>;
-      final target = isHeadphone ? _headphoneState : _speakerState;
+      final rawFx = data['fxType'];
+      final savedFx = rawFx is num ? rawFx.toInt() : null;
+      final resolvedFx = (savedFx == 0 || savedFx == 1)
+          ? savedFx!
+          : (isHeadphone ? 0 : 1);
+      final rawPreset = data['activePresetName'] is String
+          ? data['activePresetName'] as String
+          : '';
+      final resolvedPreset =
+          (!_isLoadingFileLists &&
+                  _presetFiles.isNotEmpty &&
+                  rawPreset.isNotEmpty &&
+                  !_presetFiles.contains(rawPreset))
+              ? ''
+              : rawPreset;
+      _activeDeviceType = resolvedFx;
+      _fxType = resolvedFx;
+      _activePresetName = resolvedPreset;
+      final target = resolvedFx == 0 ? _headphoneState : _speakerState;
       target.loadFromJson(settings);
-      _loadModeToActive(target);
+      _loadModeToActive(target, notify: false);
+      _log.info(
+        'Restored endpoint profile for "$_currentDeviceName" (mode=${resolvedFx == 0 ? "HP" : "SPK"}, preset="$resolvedPreset")',
+      );
     } else {
+      final fallbackFx = isHeadphone ? 0 : 1;
+      _activeDeviceType = fallbackFx;
+      _fxType = fallbackFx;
+      final target = fallbackFx == 0 ? _headphoneState : _speakerState;
+      _loadModeToActive(target, notify: false);
       _ensureDeviceEntry(deviceId, isHeadphone);
     }
+    _deviceListCache = null;
     pushParams();
     reloadAllBulkData();
     _scheduleSave();
+    notifyListeners();
   }
 
   void _ensureDeviceEntry(String deviceId, bool isHeadphone) {
     if (deviceId.isEmpty) return;
+    if (_headlessTestMode && !DeviceSettingsManager.hasDirectoryOverride) {
+      return;
+    }
     if (DeviceSettingsManager.loadDevice(deviceId) != null) return;
-    final source = isHeadphone ? _headphoneState : _speakerState;
+    final source = _fxType == 0 ? _headphoneState : _speakerState;
     DeviceSettingsManager.saveDevice(
       deviceId,
       _currentDeviceName,
-      isHeadphone,
+      _fxType == 0,
       source.toJson(),
+      fxType: _fxType,
+      activePresetName: _activePresetName,
     );
+    _deviceListCache = null;
   }
 
   void saveDevicePreset(String deviceId) {
     final data = DeviceSettingsManager.loadDevice(deviceId);
     if (data == null) return;
-    final isSpk = !(data['isHeadphone'] as bool? ?? true);
-    final source = isSpk ? _speakerState : _headphoneState;
+    _saveActiveToMode();
+    final source = _fxType == 1 ? _speakerState : _headphoneState;
     DeviceSettingsManager.saveDevice(
       deviceId,
-      data['deviceName'] as String? ?? '',
-      !isSpk,
+      data['deviceName'] is String ? data['deviceName'] as String : '',
+      _fxType == 0,
       source.toJson(),
+      fxType: _fxType,
+      activePresetName: _activePresetName,
     );
+    _deviceListCache = null;
+    notifyListeners();
   }
 
   void loadDevicePreset(String deviceId) {
     final data = DeviceSettingsManager.loadDevice(deviceId);
     if (data == null) return;
-    final isHp = data['isHeadphone'] as bool? ?? true;
-    final settings = data['settings'] as Map<String, dynamic>?;
-    if (settings == null) return;
+    _saveActiveToMode();
+    final rawFx = data['fxType'];
+    final savedFx = rawFx is num ? rawFx.toInt() : null;
+    final isHp = savedFx != null
+        ? (savedFx == 0)
+        : (data['isHeadphone'] is bool ? data['isHeadphone'] as bool : true);
+    final settings = data['settings'];
+    if (settings is! Map<String, dynamic>) return;
     final target = isHp ? _headphoneState : _speakerState;
     target.loadFromJson(settings);
-    if ((isHp && _activeDeviceType == 0) || (!isHp && _activeDeviceType == 1)) {
-      _loadModeToActive(target, notify: false);
-      pushParams();
-      reloadAllBulkData();
-    }
+    _activeDeviceType = isHp ? 0 : 1;
+    _fxType = _activeDeviceType;
+    _activePresetName = data['activePresetName'] is String
+        ? data['activePresetName'] as String
+        : '';
+    _loadModeToActive(target, notify: false);
+    pushParams();
+    reloadAllBulkData();
     _scheduleSave();
     notifyListeners();
   }
@@ -3665,16 +3897,22 @@ class ViperState extends ChangeNotifier {
     if (deviceId == _currentDeviceId) {
       _currentDeviceName = newName;
     }
+    _deviceListCache = null;
     notifyListeners();
   }
 
   void deleteDevice(String deviceId) {
     DeviceSettingsManager.deleteDevice(deviceId);
+    _deviceListCache = null;
     notifyListeners();
   }
 
-  List<Map<String, dynamic>> get deviceList =>
-      _headlessTestMode ? const [] : DeviceSettingsManager.listDevices();
+  List<Map<String, dynamic>> get deviceList {
+    if (_headlessTestMode && !DeviceSettingsManager.hasDirectoryOverride) {
+      return const [];
+    }
+    return _deviceListCache ??= DeviceSettingsManager.listDevices();
+  }
 
   void _syncArbEqSlot({bool force = false}) {
     if (_headlessTestMode) return;
@@ -3723,30 +3961,45 @@ class ViperState extends ChangeNotifier {
     }
   }
 
-  void reloadAllBulkData({bool force = false}) {
-    if (_disposed || _headlessTestMode) return;
-    // Only mark synced once APO is live so non-admin cold boot still populates
-    // Global\ BulkData v2 slots when audiodg.exe later attaches.
+  void _reloadSelectedBulkSlots(Set<int> slots, {bool force = false}) {
+    if (_disposed || slots.isEmpty) return;
+    bulkReloadDispatchCount++;
+    if (_headlessTestMode) return;
     if (_apoProcessing) {
       _syncedWithLiveApo = true;
     }
-    _log.info('Syncing persistent BulkData v2 slots (force=$force)');
-    if (_active.ddc.device.isNotEmpty) {
-      unawaited(_pushDdcAsync(_active.ddc.device, force: force));
-    } else if (force || _loadedDdcKey != '') {
-      ++_ddcLoadGen;
-      final ok = _bulk.clearDdc();
-      _loadedDdcKey = ok ? '' : null;
+    _log.info('Syncing persistent BulkData v2 slots $slots (force=$force)');
+    if (slots.contains(0)) {
+      if (_active.ddc.device.isNotEmpty) {
+        unawaited(_pushDdcAsync(_active.ddc.device, force: force));
+      } else if (force || _loadedDdcKey != '') {
+        ++_ddcLoadGen;
+        final ok = _bulk.clearDdc();
+        _loadedDdcKey = ok ? '' : null;
+      }
     }
-    if (_active.convolver.kernel.isNotEmpty) {
-      unawaited(_loadConvolverKernel(_active.convolver.kernel, force: force));
-    } else if (force || _loadedKernelKey != '') {
-      ++_convolverLoadGen;
-      final ok = _bulk.unloadConvolverKernel();
-      _loadedKernelKey = ok ? '' : null;
+    if (slots.contains(1)) {
+      if (_active.convolver.kernel.isNotEmpty) {
+        unawaited(_loadConvolverKernel(_active.convolver.kernel, force: force));
+      } else if (force || _loadedKernelKey != '') {
+        ++_convolverLoadGen;
+        final ok = _bulk.unloadConvolverKernel();
+        _loadedKernelKey = ok ? '' : null;
+      }
     }
-    _syncArbEqSlot(force: force);
-    _syncLiveprogSlot(force: force);
+    if (slots.contains(2)) {
+      _syncArbEqSlot(force: force);
+    }
+    if (slots.contains(3)) {
+      _syncLiveprogSlot(force: force);
+    }
+  }
+
+  void reloadAllBulkData({bool force = false}) {
+    _presetBulkDebounceTimer?.cancel();
+    _presetBulkDebounceTimer = null;
+    _pendingDebouncedBulkSlots.clear();
+    _reloadSelectedBulkSlots(const {0, 1, 2, 3}, force: force);
   }
 
   @override
@@ -3756,7 +4009,11 @@ class ViperState extends ChangeNotifier {
     _statsTimer?.cancel();
     _saveTimer?.cancel();
     _liveprogDebounceTimer?.cancel();
+    _presetBulkDebounceTimer?.cancel();
+    _pendingDebouncedBulkSlots.clear();
     _appSessionTimer?.cancel();
+    missingAssetNotifier.dispose();
+    backupRestoreRevision.dispose();
     if (_headlessTestMode) {
       statsNotifier.dispose();
       super.dispose();

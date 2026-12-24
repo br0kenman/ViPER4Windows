@@ -405,6 +405,16 @@ class VisualizerPrefs extends ChangeNotifier {
     applyPrefsMap(data);
   }
 
+  /// Re-reads persisted visualizer preferences from settings after a Studio
+  /// Backup restore and notifies listeners.
+  Future<void> reloadFromSettings() async {
+    _loadStarted = true;
+    final data = await _activeSettings.load();
+    if (data == null) return;
+    applyPrefsMap(data);
+    notifyListeners();
+  }
+
   /// Hydrates visualizer preferences from a decoded settings map without disk I/O.
   void applyPrefsMap(Map<String, dynamic> data) {
     int? readInt(String k) => data[k] is num ? (data[k] as num).toInt() : null;

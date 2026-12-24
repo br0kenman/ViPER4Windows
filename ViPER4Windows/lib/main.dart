@@ -11,6 +11,7 @@ import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/shared_memory_service.dart';
+import 'package:viper4windows/services/win32_security.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
 import 'package:viper4windows/widgets/visualizer_prefs.dart';
 import 'package:window_manager/window_manager.dart';
@@ -42,6 +43,8 @@ typedef _CreateMutexWDart =
     );
 typedef _GetLastError = Uint32 Function();
 typedef _GetLastErrorDart = int Function();
+typedef _CloseHandle = Int32 Function(IntPtr hObject);
+typedef _CloseHandleDart = int Function(int hObject);
 
 const _errorAlreadyExists = 183;
 
@@ -52,12 +55,24 @@ bool _acquireSingleInstanceLock() {
   );
   final getLastError = kernel32
       .lookupFunction<_GetLastError, _GetLastErrorDart>('GetLastError');
+  final closeHandle = kernel32
+      .lookupFunction<_CloseHandle, _CloseHandleDart>('CloseHandle');
+  final (sa, pSD) = buildSecurityAttributes(sddl: mutexSddl);
   final name = 'Global\\ViPER4Windows_SingleInstance'.toNativeUtf16();
-  final handle = createMutex(nullptr, 1, name);
+  final handle = createMutex(
+    sa != null ? sa.cast<Never>() : nullptr,
+    1,
+    name,
+  );
   final error = getLastError();
   calloc.free(name);
+  freeSecurityAttributes(sa, pSD);
   if (handle == 0) return true;
-  return error != _errorAlreadyExists;
+  if (error == _errorAlreadyExists) {
+    closeHandle(handle);
+    return false;
+  }
+  return true;
 }
 
 final _log = AppLogger('Main');

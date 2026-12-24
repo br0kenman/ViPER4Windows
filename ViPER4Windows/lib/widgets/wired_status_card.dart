@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:viper4windows/models/viper_state.dart';
@@ -5,6 +7,7 @@ import 'package:viper4windows/services/device_detection_service.dart';
 import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/widgets/glass_card.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
@@ -121,12 +124,34 @@ String formatPipelineFlags(SharedStats stats, double quantumMs) {
   return flags.join(' | ');
 }
 
-/// Compact header badge showing the real Windows PCM format and sample rate.
-/// Works for both wired and wireless endpoints; clicking opens Driver Status.
+/// Compact header badge showing the real Windows PCM format alongside live
+/// APO DSP compute time (ms/blk) and real-time stereo output level (dBFS).
+/// Zero fake VBR kbps; pauses automatically when offstage / minimized to tray.
 class AudioPipelineHeaderBadge extends StatelessWidget {
   final VoidCallback onTap;
+  final bool showLivePeak;
 
-  const AudioPipelineHeaderBadge({super.key, required this.onTap});
+  const AudioPipelineHeaderBadge({
+    super.key,
+    required this.onTap,
+    this.showLivePeak = true,
+  });
+
+  static String formatLiveDspMs(SharedStats stats, bool active) {
+    if (!active || stats.cpuMicroseconds <= 0) return '-- ms';
+    final ms = (stats.cpuMicroseconds / 1000.0).clamp(0.0, 999.9);
+    return '${ms.toStringAsFixed(2)} ms';
+  }
+
+  static String formatLivePeakDbfs(SharedStats stats, bool active) {
+    if (!active) return '-∞ dBFS';
+    final pL = stats.outputPeakL.isFinite ? stats.outputPeakL.abs() : 0.0;
+    final pR = stats.outputPeakR.isFinite ? stats.outputPeakR.abs() : 0.0;
+    final peak = math.max(pL, pR);
+    if (peak <= 1e-4) return '-∞ dBFS';
+    final db = (20.0 * math.log(peak) / math.ln10).clamp(-80.0, 12.0);
+    return formatSignedDb(db, decimals: 1, suffix: ' dBFS');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -138,6 +163,9 @@ class AudioPipelineHeaderBadge extends StatelessWidget {
     final active = context.select<ViperState, bool>(
       (s) => s.apoConnected && s.apoProcessing,
     );
+    final statsNotifier = context.read<ViperState>().statsNotifier;
+    final tickerActive = TickerMode.valuesOf(context).enabled;
+
     final sr = apoSr > 0 ? apoSr : info.sampleRate;
     if (sr <= 0 && info.name.isEmpty) return const SizedBox.shrink();
 
@@ -147,69 +175,133 @@ class AudioPipelineHeaderBadge extends StatelessWidget {
     final srShort = sr >= 1000
         ? '${(sr / 1000.0).toStringAsFixed(sr % 1000 == 0 ? 0 : 1)}k'
         : '--';
-    final text = kbps > 0
+    final pcmText = kbps > 0
         ? '${bits}b/$srShort · ${formatKbps(kbps)}'
         : '${bits}b/$srShort';
-    final tip = info.name.isNotEmpty
-        ? '${info.name} (${info.busLabel}): $text. Click for Driver & Pipeline Status'
-        : 'Audio Pipeline: $text. Click for Driver & Pipeline Status';
 
-    return StudioPressable(
-      key: const ValueKey('header_pipeline_badge'),
-      onPressed: onTap,
-      tooltip: tip,
-      semanticLabel: 'Audio Pipeline $text',
-      focusBorderRadius: BorderRadius.circular(2.5),
-      builder: (_, hovered, pressed, _) => Container(
-        height: 28,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: pressed || hovered
-              ? AppColors.surfaceElevated
-              : AppColors.recessedSurface,
-          borderRadius: BorderRadius.circular(2.5),
-          border: Border.all(
-            color: hovered ? AppColors.hairlineHover : AppColors.hairline,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: active ? AppColors.meterGreen : AppColors.subtitleText,
-              ),
+    Widget buildBadge(SharedStats stats) {
+      final dspStr = formatLiveDspMs(stats, active);
+      final peakStr = formatLivePeakDbfs(stats, active);
+      final fullTip = info.name.isNotEmpty
+          ? '${info.name} (${info.busLabel})\nPCM: $pcmText (constant WASAPI rate)\nLive APO DSP: $dspStr / block  ·  Output: $peakStr\nClick for Driver & Pipeline Status'
+          : 'Audio Pipeline: $pcmText · DSP $dspStr · $peakStr\nClick for Driver & Pipeline Status';
+
+      return StudioPressable(
+        key: const ValueKey('header_pipeline_badge'),
+        onPressed: onTap,
+        tooltip: fullTip,
+        semanticLabel: 'Audio Pipeline $pcmText, DSP $dspStr, Output $peakStr',
+        focusBorderRadius: BorderRadius.circular(2.5),
+        builder: (_, hovered, pressed, _) => Container(
+          height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: pressed || hovered
+                ? AppColors.surfaceElevated
+                : AppColors.recessedSurface,
+            borderRadius: BorderRadius.circular(2.5),
+            border: Border.all(
+              color: hovered ? AppColors.hairlineHover : AppColors.hairline,
             ),
-            const SizedBox(width: 6),
-            LockedTextWidth(
-              sizerSamples: const ['32b/192.0k · 18,432 kbps'],
-              style: const TextStyle(
-                fontFamily: 'Consolas',
-                fontSize: 9.8,
-                fontWeight: FontWeight.w600,
-                fontFeatures: [FontFeature.tabularFigures()],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: active ? AppColors.meterGreen : AppColors.subtitleText,
+                ),
               ),
-              child: Text(
-                text,
-                maxLines: 1,
-                softWrap: false,
-                style: TextStyle(
+              const SizedBox(width: 6),
+              LockedTextWidth(
+                sizerSamples: const ['32b/192.0k · 18,432 kbps'],
+                style: const TextStyle(
                   fontFamily: 'Consolas',
                   fontSize: 9.8,
                   fontWeight: FontWeight.w600,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: AppColors.enabledText,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+                child: Text(
+                  pcmText,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontFamily: 'Consolas',
+                    fontSize: 9.8,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: AppColors.enabledText,
+                  ),
                 ),
               ),
-            ),
-          ],
+              const SizedBox(width: 6),
+              Container(width: 1, height: 12, color: AppColors.hairline),
+              const SizedBox(width: 6),
+              LockedTextWidth(
+                key: const ValueKey('header_pipeline_dsp_ms'),
+                sizerSamples: const ['999.99 ms', '-- ms'],
+                alignment: Alignment.centerRight,
+                style: const TextStyle(
+                  fontFamily: 'Consolas',
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+                child: Text(
+                  dspStr,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontFamily: 'Consolas',
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: active ? AppColors.accentText : AppColors.subtitleText,
+                  ),
+                ),
+              ),
+              if (showLivePeak) ...[
+                const SizedBox(width: 5),
+                LockedTextWidth(
+                  key: const ValueKey('header_pipeline_peak_dbfs'),
+                  sizerSamples: const ['-80.0 dBFS', '-∞ dBFS'],
+                  alignment: Alignment.centerRight,
+                  style: const TextStyle(
+                    fontFamily: 'Consolas',
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                  child: Text(
+                    peakStr,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontFamily: 'Consolas',
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: AppColors.subtitleText,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    }
+
+    return tickerActive
+        ? ValueListenableBuilder<SharedStats>(
+            valueListenable: statsNotifier,
+            builder: (_, stats, _) => buildBadge(stats),
+          )
+        : buildBadge(statsNotifier.value);
   }
 }
 

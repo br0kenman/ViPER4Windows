@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:viper4windows/models/viper_state.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/services/profile_file_manager.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
@@ -198,6 +199,7 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
   String? _statusMsg;
   bool _statusErr = false;
   final ValueNotifier<Offset?> _graphHover = ValueNotifier<Offset?>(null);
+  ViperState? _backupSubState;
 
   @override
   void initState() {
@@ -207,12 +209,19 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
     _allProfiles = _buildBuiltinProfiles();
     _applySearch('');
     final viper = context.read<ViperState>();
+    _backupSubState = viper;
+    viper.backupRestoreRevision.addListener(_onBackupRestored);
     if (!viper.isHeadlessTestMode) {
       _loadDatabase();
       if (!viper.fileManager.isInMemory) {
         _loadAutoEqSoundProfiles();
       }
     }
+  }
+
+  void _onBackupRestored() {
+    if (!mounted) return;
+    _loadAutoEqSoundProfiles();
   }
 
   void _resetEasyEqControls() {
@@ -553,6 +562,7 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
 
   @override
   void dispose() {
+    _backupSubState?.backupRestoreRevision.removeListener(_onBackupRestored);
     _searchCtrl.dispose();
     _urlCtrl.dispose();
     _profileNameCtrl.dispose();
@@ -664,7 +674,7 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
     });
     if (announce) {
       _setStatus(
-        'Imported "${p.phoneName}" (${_filters.length} PEQ bands, Target: $_targetName, Tilt ${_tiltDb.toStringAsFixed(1)}, Bass ${_bassDb >= 0 ? "+" : ""}${_bassDb.toStringAsFixed(1)} dB)',
+        'Imported "${p.phoneName}" (${_filters.length} PEQ bands, Target: $_targetName, Tilt ${_tiltDb.toStringAsFixed(1)}, Bass ${formatSignedDb(_bassDb)})',
       );
     }
   }
@@ -1659,7 +1669,7 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
 
     final targetLegend = _autoEqAppMode
         ? '${_appParams.targetName} (AutoEq.app • Bass +${_appParams.bassBoostGain.toStringAsFixed(1)} dB)'
-        : '$_activeTargetDisplay${(_tiltDb.abs() > 0.01 || _bassDb.abs() > 0.05) ? " (Tilt: ${_tiltDb.toStringAsFixed(1)}dB/Oct, Bass: ${_bassDb >= 0 ? "+" : ""}${_bassDb.toStringAsFixed(1)}dB)" : ""}';
+        : '$_activeTargetDisplay${(_tiltDb.abs() > 0.01 || _bassDb.abs() > 0.05) ? " (Tilt: ${_tiltDb.toStringAsFixed(1)}dB/Oct, Bass: ${formatSignedDb(_bassDb, suffix: "dB")})" : ""}';
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -2460,7 +2470,7 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
                 const SizedBox(height: 6),
                 _prefSlider(
                   'Bass',
-                  '${_easyBassDb >= 0 ? "+" : ""}${_easyBassDb.toStringAsFixed(1)} dB',
+                  formatSignedDb(_easyBassDb),
                   _easyBassDb,
                   -15.0,
                   15.0,
@@ -2471,7 +2481,7 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
                 ),
                 _prefSlider(
                   'Bright',
-                  '${_easyBrightnessDb >= 0 ? "+" : ""}${_easyBrightnessDb.toStringAsFixed(1)} dB',
+                  formatSignedDb(_easyBrightnessDb),
                   _easyBrightnessDb,
                   -15.0,
                   15.0,
@@ -2859,7 +2869,7 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
                         Expanded(
                           flex: 3,
                           child: _inlineNumChip(
-                            '${f.gainDb >= 0 ? "+" : ""}${f.gainDb.toStringAsFixed(1)}',
+                            formatSignedDb(f.gainDb, suffix: ''),
                             valueColor: f.gainDb > 0
                                 ? const Color(0xFF34D399)
                                 : (f.gainDb < 0
@@ -2993,7 +3003,7 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
             ),
             _prefSlider(
               'Bass',
-              '${_bassDb >= 0 ? "+" : ""}${_bassDb.toStringAsFixed(1)} dB',
+              formatSignedDb(_bassDb),
               _bassDb,
               -6,
               15,
@@ -3001,7 +3011,7 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
             ),
             _prefSlider(
               'Treble',
-              '${_trebleDb >= 0 ? "+" : ""}${_trebleDb.toStringAsFixed(1)} dB',
+              formatSignedDb(_trebleDb),
               _trebleDb,
               -6,
               6,
@@ -3009,7 +3019,7 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
             ),
             _prefSlider(
               'Ear',
-              '${_earDb >= 0 ? "+" : ""}${_earDb.toStringAsFixed(1)} dB',
+              formatSignedDb(_earDb),
               _earDb,
               -6,
               6,
@@ -3931,7 +3941,7 @@ class _CrinGraphPainter extends CustomPainter {
       ];
       if (origFrDb != null) {
         final v = origFrDb![idx];
-        parts.add('Raw ${v >= 0 ? "+" : ""}${v.toStringAsFixed(1)}');
+        parts.add('Raw ${formatSignedDb(v, suffix: "")}');
         canvas.drawCircle(
           Offset(hx, dbToY(v)),
           3.2,
@@ -3940,7 +3950,7 @@ class _CrinGraphPainter extends CustomPainter {
       }
       if (postEqFrDb != null) {
         final v = postEqFrDb![idx];
-        parts.add('EQ ${v >= 0 ? "+" : ""}${v.toStringAsFixed(1)}');
+        parts.add('EQ ${formatSignedDb(v, suffix: "")}');
         canvas.drawCircle(
           Offset(hx, dbToY(v)),
           3.5,
@@ -3949,11 +3959,11 @@ class _CrinGraphPainter extends CustomPainter {
       }
       if (targetCurveDb != null) {
         final v = targetCurveDb![idx];
-        parts.add('Tgt ${v >= 0 ? "+" : ""}${v.toStringAsFixed(1)}');
+        parts.add('Tgt ${formatSignedDb(v, suffix: "")}');
       }
       if (eqCurveDb != null) {
         final v = eqCurveDb![idx];
-        parts.add('Δ ${v >= 0 ? "+" : ""}${v.toStringAsFixed(1)} dB');
+        parts.add('Δ ${formatSignedDb(v)}');
       }
 
       canvas.drawLine(

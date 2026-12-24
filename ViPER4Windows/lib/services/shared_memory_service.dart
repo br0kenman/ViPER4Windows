@@ -95,7 +95,7 @@ typedef _SetEventDart = int Function(int hEvent);
 const _invalidHandle = -1;
 const _pageReadWrite = 0x04;
 const _fileMapReadWrite = 0x0006; // FILE_MAP_READ | FILE_MAP_WRITE
-const _eventModifySync = 0x00100002; // SYNCHRONIZE | EVENT_MODIFY_STATE
+const _eventModifyState = 0x0002; // EVENT_MODIFY_STATE
 const _shmSize = 4096;
 
 final _log = AppLogger('SHM');
@@ -117,7 +117,6 @@ class SharedMemoryService {
   int _hMap = 0;
   Pointer? _pView;
   int _hEvent = 0;
-  Pointer? _pSD;
   bool _loggedOpenFail = false;
 
   SharedMemoryService() {
@@ -151,23 +150,27 @@ class SharedMemoryService {
   void open() {
     if (_pView != null && _pView != nullptr) return;
 
-    final (sa, pSD) = buildSecurityAttributes();
-    _pSD = pSD;
-    final saPtr = sa != null ? sa.cast<Never>() : nullptr;
+    final (saParams, pSdParams) = buildSecurityAttributes(
+      sddl: paramsSectionSddl,
+    );
+    final (saEvent, pSdEvent) = buildSecurityAttributes(sddl: eventSddl);
 
     final shmNamePtr = _shmName.toNativeUtf16();
     // Standard users cannot create Global\ objects, so always try opening an
     // existing mapping created by audiodg.exe first, then fall back to create.
     _hMap = _openFileMapping(_fileMapReadWrite, 0, shmNamePtr);
-    if (_hMap == 0) {
+    if (_hMap == 0 && saParams != null) {
       _hMap = _createFileMapping(
         _invalidHandle,
-        saPtr,
+        saParams.cast<Never>(),
         _pageReadWrite,
         0,
         _shmSize,
         shmNamePtr,
       );
+      if (_hMap == 0) {
+        _hMap = _openFileMapping(_fileMapReadWrite, 0, shmNamePtr);
+      }
     }
     calloc.free(shmNamePtr);
 
@@ -178,7 +181,8 @@ class SharedMemoryService {
           'Waiting for APO to create $_shmName (standard user cannot create Global\\ mapping before audio starts)',
         );
       }
-      freeSecurityAttributes(sa, _pSD);
+      freeSecurityAttributes(saParams, pSdParams);
+      freeSecurityAttributes(saEvent, pSdEvent);
       return;
     }
 
@@ -187,18 +191,26 @@ class SharedMemoryService {
       _log.error('MapViewOfFile failed');
       _closeHandle(_hMap);
       _hMap = 0;
-      freeSecurityAttributes(sa, _pSD);
+      freeSecurityAttributes(saParams, pSdParams);
+      freeSecurityAttributes(saEvent, pSdEvent);
       return;
     }
 
     final eventNamePtr = _eventName.toNativeUtf16();
-    _hEvent = _openEvent(_eventModifySync, 0, eventNamePtr);
-    if (_hEvent == 0) {
-      _hEvent = _createEvent(saPtr, 0, 0, eventNamePtr);
+    _hEvent = _openEvent(_eventModifyState, 0, eventNamePtr);
+    if (_hEvent == 0 && saEvent != null) {
+      _hEvent = _createEvent(saEvent.cast<Never>(), 0, 0, eventNamePtr);
+      if (_hEvent == 0) {
+        _hEvent = _openEvent(_eventModifyState, 0, eventNamePtr);
+      }
     }
     calloc.free(eventNamePtr);
+    if (_hEvent == 0) {
+      _log.warning('Could not open or create $_eventName (event wakeups degraded)');
+    }
 
-    freeSecurityAttributes(sa, _pSD);
+    freeSecurityAttributes(saParams, pSdParams);
+    freeSecurityAttributes(saEvent, pSdEvent);
     _loggedOpenFail = false;
     _log.info('Opened: $_shmName');
   }

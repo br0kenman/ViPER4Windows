@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/widgets/studio_text_cache.dart';
 
 enum ResponsePlotMode { magnitude, phase, groupDelay }
@@ -408,7 +409,7 @@ class _DdcResponsePainter extends CustomPainter {
           ? '${(hz / 1000).toStringAsFixed(2)} kHz'
           : '${hz.toStringAsFixed(0)} Hz';
       final magStr = idx < magnitudeDb.length
-          ? '${magnitudeDb[idx] >= 0 ? "+" : ""}${magnitudeDb[idx].toStringAsFixed(1)} dB'
+          ? formatSignedDb(magnitudeDb[idx])
           : '';
       final phStr = idx < phaseDeg.length
           ? '${phaseDeg[idx].toStringAsFixed(1)}°'

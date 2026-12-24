@@ -406,6 +406,36 @@ void TestViper64BitPrecisionAndRtZeroAlloc() {
 
     Check(sizeof(ViPERSharedStats) == 9916, "sizeof(ViPERSharedStats) == 9916");
     Check(VIPER_STREAM_FLAG_SIMD_NEON == 0x400u, "VIPER_STREAM_FLAG_SIMD_NEON == 0x400");
+
+    // Multi-instance regression test: verify a second concurrent ViPER instance
+    // attaches cleanly to the same Stats_v4 SHM via OpenFileMappingW-first and
+    // publishes telemetry cleanly after the first instance releases ownership.
+    HANDLE hMap1 = OpenFileMappingW(FILE_MAP_READ, FALSE, VIPER_STATS_SHM_NAME);
+    const bool hadStatsShm = (hMap1 != nullptr);
+    if (hMap1) CloseHandle(hMap1);
+
+    auto viper2 = std::make_unique<ViPER>();
+    viper.reset(); // Hand off Stats_v4 ownership to viper2 while SHM remains mapped
+    viper2->SetSamplingRate(96000);
+    viper2->PrepareForMaxFrames(4096);
+    viper2->UpdateStreamTelemetry(fBuf.data(), 256, 2, 96000, 960, false, true, true, 15u);
+    if (hadStatsShm) {
+        HANDLE hMap2 = OpenFileMappingW(FILE_MAP_READ, FALSE, VIPER_STATS_SHM_NAME);
+        Check(hMap2 != nullptr, "Second concurrent ViPER instance kept Stats_v4 SHM alive after handoff");
+        if (hMap2) {
+            auto *st2 = static_cast<ViPERSharedStats *>(
+                MapViewOfFile(hMap2, FILE_MAP_READ, 0, 0, sizeof(ViPERSharedStats))
+            );
+            Check(st2 != nullptr, "Mapped Stats_v4 view after concurrent handoff");
+            if (st2) {
+                Check(st2->streamSampleRate == 96000, "Second concurrent ViPER instance published 96000 Hz telemetry");
+                UnmapViewOfFile(st2);
+            }
+            CloseHandle(hMap2);
+        }
+    } else {
+        std::printf("[INFO] Non-elevated host skipped Global\\ Stats_v4 creation (expected without SeCreateGlobalPrivilege)\n");
+    }
 }
 
 } // namespace

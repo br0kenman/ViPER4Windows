@@ -1,4 +1,5 @@
 #include "ViPER.h"
+#include "../include/Win32IpcSecurity.h"
 #include "../include/log.h"
 #include "constants.h"
 #include "effects/ArbEqWrapper.h"
@@ -89,19 +90,55 @@ ViPER::ViPER() :
     VIPER_LOGI("Welcome to ViPER FX");
     VIPER_LOGI("Current version is %s (%d)", VERSION_NAME, VERSION_CODE);
 
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = FALSE;
-    // Restrict Stats_v4 SHM to SYSTEM (full), Administrators (RW), and LocalService/audiodg (RW).
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorA("D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;LS)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL)) {
-        statsMapHandle = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, sizeof(ViPERSharedStats), VIPER_STATS_SHM_NAME);
-        LocalFree(sa.lpSecurityDescriptor);
-    } else {
-        statsMapHandle = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(ViPERSharedStats), VIPER_STATS_SHM_NAME);
+    // Open existing Stats_v4 SHM first with RW+READ_CONTROL access so concurrent APO instances
+    // running as LOCAL SERVICE never fail with ERROR_ACCESS_DENIED when
+    // CreateFileMappingW checks SECTION_ALL_ACCESS against the tightened GRGW DACL.
+    statsMapHandle = OpenFileMappingW(
+        FILE_MAP_READ | FILE_MAP_WRITE | READ_CONTROL, FALSE, VIPER_STATS_SHM_NAME
+    );
+    if (!statsMapHandle) {
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = FALSE;
+        // Fail closed if SDDL conversion fails (never fall back to default permissive DACL).
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorA(
+                viper_ipc_sec::kStatsSectionSddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL
+            )) {
+            statsMapHandle = CreateFileMappingW(
+                INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, sizeof(ViPERSharedStats), VIPER_STATS_SHM_NAME
+            );
+            LocalFree(sa.lpSecurityDescriptor);
+            if (!statsMapHandle) {
+                statsMapHandle = OpenFileMappingW(
+                    FILE_MAP_READ | FILE_MAP_WRITE | READ_CONTROL, FALSE, VIPER_STATS_SHM_NAME
+                );
+            }
+            if (!statsMapHandle) {
+                VIPER_LOGE("Failed to open/create Stats_v4 SHM (err=%lu)", GetLastError());
+            }
+        } else {
+            VIPER_LOGE("SDDL conversion failed for Stats_v4 (err=%lu)", GetLastError());
+        }
     }
 
     if (statsMapHandle) {
-        sharedStats = (ViPERSharedStats*)MapViewOfFile(statsMapHandle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(ViPERSharedStats));
+        auto *view = static_cast<ViPERSharedStats *>(
+            MapViewOfFile(statsMapHandle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(ViPERSharedStats))
+        );
+        if (!view) {
+            VIPER_LOGE("MapViewOfFile(Stats_v4) failed (err=%lu)", GetLastError());
+            CloseHandle(statsMapHandle);
+            statsMapHandle = NULL;
+        } else if (!viper_ipc_sec::VerifyKernelSectionSecurity(
+                       statsMapHandle, view, sizeof(ViPERSharedStats)
+                   )) {
+            VIPER_LOGE("Rejected Stats_v4 SHM: untrusted owner/DACL/backing or undersized view");
+            UnmapViewOfFile(view);
+            CloseHandle(statsMapHandle);
+            statsMapHandle = NULL;
+        } else {
+            sharedStats = view;
+        }
     }
 
     QueryPerformanceFrequency(&this->perfFreq);

@@ -130,7 +130,6 @@ private:
     // Liveprog EEL2 Console & Diagnostics SHM (written by APO, read by GUI IDE)
     HANDLE mConsoleMapFile = nullptr;
     ViPERLiveprogConsole *mLiveprogConsole = nullptr;
-    uint32_t mCompileSeqCounter = 0;
 
     HANDLE mParamEvent = nullptr;
     HANDLE mShutdownEvent = nullptr;

@@ -27,6 +27,7 @@ void main() {
       // Current & newer 64-bit DSP drivers must NEVER be flagged outdated
       expect(isApoDriverOutdated('2.1.0(261225)'), isFalse);
       expect(isApoDriverOutdated('2.1.1(261226)'), isFalse);
+      expect(isApoDriverOutdated('2.1.2(261227)'), isFalse);
       expect(isApoDriverOutdated('2.1.1'), isFalse);
       expect(isApoDriverOutdated('2.2.0(270101)'), isFalse);
       expect(isApoDriverOutdated('2.10.0(280101)'), isFalse);

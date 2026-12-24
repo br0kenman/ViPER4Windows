@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/profile_file_manager.dart';
+import 'package:viper4windows/services/studio_backup_service.dart';
 import 'package:viper4windows/services/v4a_preset_converter.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
@@ -45,6 +46,7 @@ class _PresetPageState extends State<PresetPage> {
 
   bool _convertingV4a = false;
   bool _deduping = false;
+  bool _backupBusy = false;
   bool _copyCompanionAssets = true;
   V4aBatchConversionReport? _lastConversionReport;
   V4aDedupeReport? _lastDedupeReport;
@@ -311,6 +313,14 @@ class _PresetPageState extends State<PresetPage> {
 
   void _showRenameDialog(ViperState state, S l, String oldName) {
     final controller = TextEditingController(text: oldName);
+    void submitRename(BuildContext ctx) {
+      final newName = controller.text.trim();
+      if (newName.isNotEmpty && newName != oldName) {
+        state.renamePreset(oldName, newName);
+      }
+      Navigator.pop(ctx);
+    }
+
     showDialog(
       context: context,
       barrierDismissible: true,
@@ -321,22 +331,117 @@ class _PresetPageState extends State<PresetPage> {
           controller: controller,
           placeholder: l.presetName,
           autofocus: true,
+          onSubmitted: (_) => submitRename(ctx),
         ),
         actions: [
           Button(child: Text(l.cancel), onPressed: () => Navigator.pop(ctx)),
           FilledButton(
-            onPressed: () {
-              final newName = controller.text.trim();
-              if (newName.isNotEmpty && newName != oldName) {
-                state.renamePreset(oldName, newName);
-              }
-              Navigator.pop(ctx);
-            },
+            onPressed: () => submitRename(ctx),
             child: Text(l.save),
           ),
         ],
       ),
     ).whenComplete(controller.dispose);
+  }
+
+  Future<void> _exportStudioBackup(ViperState state) async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    try {
+      final now = DateTime.now();
+      final stamp =
+          '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+      final outPath = await FilePicker.saveFile(
+        dialogTitle: 'Export Full Studio Backup (.zip)',
+        fileName: 'ViPER4Windows_Backup_$stamp.zip',
+        allowedExtensions: ['zip'],
+        type: FileType.custom,
+      );
+      if (!mounted || outPath == null || outPath.trim().isEmpty) return;
+
+      await state.saveSettings();
+      final res = await StudioBackupService.exportBackup(outPath);
+      if (!mounted) return;
+      final kb = (res.archiveBytes / 1024.0).toStringAsFixed(1);
+      final skippedNote = res.skippedCount > 0
+          ? ' (${res.skippedCount} oversized/skipped)'
+          : '';
+      _toast(
+        'Studio Backup exported ($kb KB)',
+        InfoBarSeverity.success,
+        content:
+            'Saved ${res.presetCount} preset(s), ${res.deviceCount} endpoint profile(s)'
+            '${res.includedSettings ? ", settings.json" : ""}'
+            '${res.includedAutoEqProfiles ? ", AutoEq profiles" : ""}$skippedNote.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final detail = e is FormatException
+          ? e.message
+          : 'Could not write backup archive. Verify destination permissions.';
+      _toast('Backup export failed', InfoBarSeverity.error, content: detail);
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
+  Future<void> _restoreStudioBackup(ViperState state) async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    try {
+      final picked = await FilePicker.pickFiles(
+        dialogTitle: 'Restore Full Studio Backup (.zip)',
+        type: FileType.custom,
+        allowedExtensions: ['zip'],
+        allowMultiple: false,
+      );
+      final zipPath = picked?.files.firstOrNull?.path;
+      if (!mounted || zipPath == null || zipPath.isEmpty) return;
+
+      final confirmed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: true,
+        builder: (ctx) => ContentDialog(
+          constraints: const BoxConstraints(maxWidth: 420, maxHeight: 230),
+          title: const Text('Restore Studio Backup?'),
+          content: const Text(
+            'This will restore settings.json, custom Presets, per-endpoint profiles, and AutoEq Sound Profiles from the selected .zip archive and reload the DSP engine.',
+          ),
+          actions: [
+            Button(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Restore Backup'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+
+      state.cancelPendingTimersForRestore();
+      final res = await StudioBackupService.restoreBackup(zipPath);
+      await state.reloadAfterBackupRestore();
+      if (!mounted) return;
+      _toast(
+        'Studio Backup restored',
+        InfoBarSeverity.success,
+        content:
+            'Restored ${res.presetCount} preset(s), ${res.deviceCount} endpoint profile(s)'
+            '${res.restoredSettings ? ", settings.json" : ""}'
+            '${res.restoredAutoEqProfiles ? ", AutoEq profiles" : ""}.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final detail = e is FormatException
+          ? e.message
+          : 'Could not restore backup archive. Verify file integrity and permissions.';
+      _toast('Backup restore failed', InfoBarSeverity.error, content: detail);
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
   }
 
   Future<void> _importAndConvertFiles(ViperState state) async {
@@ -682,6 +787,95 @@ class _PresetPageState extends State<PresetPage> {
                           Icon(FluentIcons.folder_open, size: 12),
                           SizedBox(width: 5),
                           Text('Folder'),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // CARD 1B: 1-Click Full Studio Backup & Restore (.zip)
+        GlassCard(
+          key: const ValueKey('studio_backup_card'),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Full Studio Backup & Restore (.zip)',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.enabledText,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Packages settings.json, custom Presets, per-endpoint profiles, and AutoEq Sound Profiles into one portable archive.',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: AppColors.subtitleText,
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Tooltip(
+                    message:
+                        'Export settings.json, Presets, Endpoint Profiles, and AutoEq Sound Profiles to a single .zip file',
+                    child: Button(
+                      key: const ValueKey('backup_export_btn'),
+                      onPressed: (_backupBusy || state.fileManager.isInMemory)
+                          ? null
+                          : () => _exportStudioBackup(state),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(FluentIcons.archive, size: 12),
+                          const SizedBox(width: 6),
+                          LockedTextWidth(
+                            sizerSamples: const [
+                              'Export Backup (.zip)',
+                              'Working...',
+                            ],
+                            style: const TextStyle(fontSize: 12),
+                            alignment: Alignment.center,
+                            child: Text(
+                              _backupBusy ? 'Working...' : 'Export Backup (.zip)',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message:
+                        'Restore a validated ViPER4Windows Studio Backup (.zip) archive',
+                    child: Button(
+                      key: const ValueKey('backup_restore_btn'),
+                      onPressed: (_backupBusy || state.fileManager.isInMemory)
+                          ? null
+                          : () => _restoreStudioBackup(state),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(FluentIcons.history, size: 12),
+                          SizedBox(width: 6),
+                          Text('Restore Backup (.zip)'),
                         ],
                       ),
                     ),

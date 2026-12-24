@@ -157,7 +157,9 @@ class _StudioKnobState extends State<StudioKnob> {
 
   void _handlePointerSignal(PointerSignalEvent event) {
     if (!_enabled || event is! PointerScrollEvent) return;
+    if (event.scrollDelta.dy == 0) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (ev) {
+      if (!mounted || !_enabled) return;
       final scroll = ev as PointerScrollEvent;
       final dir = scroll.scrollDelta.dy < 0 ? 1.0 : -1.0;
       final step = _isShiftPressed ? 0.004 : 0.02;
@@ -176,8 +178,10 @@ class _StudioKnobState extends State<StudioKnob> {
     final disp = widget.toDisplay != null
         ? widget.toDisplay!(safe)
         : safe;
-    final numStr = disp.toStringAsFixed(widget.decimals);
-    final prefix = (widget.bipolar && disp > 0.0) ? '+' : '';
+    final eps = 0.5 * math.pow(10.0, -widget.decimals);
+    final normDisp = disp.abs() < eps ? 0.0 : disp;
+    final numStr = normDisp.toStringAsFixed(widget.decimals);
+    final prefix = (widget.bipolar && normDisp > 0.0) ? '+' : '';
     return widget.unit.isEmpty ? '$prefix$numStr' : '$prefix$numStr ${widget.unit}';
   }
 
@@ -228,6 +232,14 @@ class _StudioKnobState extends State<StudioKnob> {
       _emitNorm(_currentNorm - step, end: true);
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.pageUp) {
+      _emitNorm(_currentNorm + 0.10, end: true);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.pageDown) {
+      _emitNorm(_currentNorm - 0.10, end: true);
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.home) {
       _emitNorm(0.0, end: true);
       return KeyEventResult.handled;
@@ -236,7 +248,26 @@ class _StudioKnobState extends State<StudioKnob> {
       _emitNorm(1.0, end: true);
       return KeyEventResult.handled;
     }
+    final pressed = HardwareKeyboard.instance.logicalKeysPressed;
+    final hasNonShiftMod =
+        pressed.contains(LogicalKeyboardKey.controlLeft) ||
+        pressed.contains(LogicalKeyboardKey.controlRight) ||
+        pressed.contains(LogicalKeyboardKey.altLeft) ||
+        pressed.contains(LogicalKeyboardKey.altRight) ||
+        pressed.contains(LogicalKeyboardKey.metaLeft) ||
+        pressed.contains(LogicalKeyboardKey.metaRight);
+    if ((key == LogicalKeyboardKey.digit0 ||
+            key == LogicalKeyboardKey.numpad0 ||
+            key == LogicalKeyboardKey.backspace ||
+            key == LogicalKeyboardKey.delete) &&
+        !hasNonShiftMod &&
+        event is KeyDownEvent &&
+        widget.defaultValue != null) {
+      _handleReset();
+      return KeyEventResult.handled;
+    }
     if ((key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.space) &&
+        widget.editable &&
         event is KeyDownEvent) {
       _openEditDialog();
       return KeyEventResult.handled;

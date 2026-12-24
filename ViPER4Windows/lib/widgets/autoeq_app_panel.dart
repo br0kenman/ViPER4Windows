@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/utils/autoeq_app_engine.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/utils/ddc_math.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
 import 'package:viper4windows/widgets/studio_slider.dart';
@@ -269,7 +270,7 @@ class _AutoEqAppPanelState extends State<AutoEqAppPanel> {
             p.bassBoostGain,
             -12.0,
             20.0,
-            '${p.bassBoostGain >= 0 ? "+" : ""}${p.bassBoostGain.toStringAsFixed(1)} dB',
+            formatSignedDb(p.bassBoostGain),
             (v) => widget.onParamsChanged(p.copyWith(bassBoostGain: (v * 2).round() / 2.0)),
             center: true,
           ),
@@ -278,7 +279,7 @@ class _AutoEqAppPanelState extends State<AutoEqAppPanel> {
             p.trebleBoostGain,
             -15.0,
             15.0,
-            '${p.trebleBoostGain >= 0 ? "+" : ""}${p.trebleBoostGain.toStringAsFixed(1)} dB',
+            formatSignedDb(p.trebleBoostGain),
             (v) => widget.onParamsChanged(p.copyWith(trebleBoostGain: (v * 2).round() / 2.0)),
             center: true,
           ),
@@ -299,7 +300,7 @@ class _AutoEqAppPanelState extends State<AutoEqAppPanel> {
                 p.preampOffset,
                 -12.0,
                 6.0,
-                '${p.preampOffset >= 0 ? "+" : ""}${p.preampOffset.toStringAsFixed(1)} dB',
+                formatSignedDb(p.preampOffset),
                 (v) => widget.onParamsChanged(p.copyWith(preampOffset: (v * 2).round() / 2.0)),
                 center: true,
                 sliderKey: const ValueKey('autoeq_app_preamp_slider'),
@@ -373,7 +374,7 @@ class _AutoEqAppPanelState extends State<AutoEqAppPanel> {
               p.tilt,
               -1.5,
               1.5,
-              '${p.tilt >= 0 ? "+" : ""}${p.tilt.toStringAsFixed(2)} dB/o',
+              formatSignedDb(p.tilt, decimals: 2, suffix: ' dB/o'),
               (v) => widget.onParamsChanged(p.copyWith(tilt: (v * 20).round() / 20.0)),
               center: true,
             ),

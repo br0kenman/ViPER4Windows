@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 env:
-  VERSION_NAME: "2.1.1"
-  VERSION_CODE: "261226"
+  VERSION_NAME: "2.1.2"
+  VERSION_CODE: "261227"
 
 jobs:
   build:
@@ -100,7 +100,7 @@ jobs:
             throw "PE machine mismatch: got $machineHex, expected ${{ matrix.pe_machine }}"
           }
 
-          # 2. Verify Control Flow Guard (+ CET compatible on x64)
+          # 2. Verify Control Flow Guard (+ CET compatible on x64) + /DEPENDENTLOADFLAG:0x800 on APO DLL
           $hdrs = dumpbin /headers $dll
           if (-not ($hdrs | Select-String -SimpleMatch 'Control Flow Guard')) {
             throw "Control Flow Guard missing from $dll"
@@ -108,7 +108,11 @@ jobs:
           if ("${{ matrix.arch }}" -eq "x64" -and -not ($hdrs | Select-String -SimpleMatch 'CET compatible')) {
             throw "CET compatible flag missing from x64 $dll"
           }
-          Write-Host "PE exploit mitigations (CFG / CET) verified OK."
+          $apoLoadCfg = dumpbin /loadconfig $dll
+          if (-not ($apoLoadCfg | Select-String -Pattern '\b0800\s+Dependent Load Flag\b')) {
+            throw "Expected Dependent Load Flag 0800 on $dll (System32-only APO DLL hardening)"
+          }
+          Write-Host "PE exploit mitigations (CFG / CET / DependentLoadFlag=0800) verified OK."
 
           # 3. Verify zero external non-Windows runtime DLL dependencies
           $imports = dumpbin /dependents $dll
@@ -231,7 +235,7 @@ jobs:
 
           flutter --version
           flutter config --enable-windows-desktop
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter gen-l10n
           flutter analyze
           flutter test --exclude-tags hardware

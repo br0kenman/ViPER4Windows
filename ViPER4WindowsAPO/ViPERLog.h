@@ -3,8 +3,10 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <strsafe.h>
 #include <windows.h>
+#include "../ViPERDSP/include/Win32IpcSecurity.h"
 
 namespace viper_log_detail {
 
@@ -33,26 +35,77 @@ inline bool IsReparsePointPath(const wchar_t *path) {
     return (attrs != INVALID_FILE_ATTRIBUTES) && ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
 }
 
+inline bool RotateLogHandleSafe(HANDLE hLog) {
+    // Handle-based atomic rename eliminates path-based TOCTOU between reparse check & MoveFileExW.
+    const size_t pathChars = wcslen(kLogOldPath);
+    const size_t infoBytes = sizeof(FILE_RENAME_INFO) + (pathChars + 1) * sizeof(wchar_t);
+    alignas(FILE_RENAME_INFO) BYTE buf[sizeof(FILE_RENAME_INFO) + 260 * sizeof(wchar_t)]{};
+    if (infoBytes > sizeof(buf)) return false;
+    auto *ri = reinterpret_cast<FILE_RENAME_INFO *>(buf);
+    ri->ReplaceIfExists = TRUE;
+    ri->RootDirectory = nullptr;
+    ri->FileNameLength = static_cast<DWORD>(pathChars * sizeof(wchar_t));
+    memcpy(ri->FileName, kLogOldPath, (pathChars + 1) * sizeof(wchar_t));
+    return SetFileInformationByHandle(hLog, FileRenameInfo, ri, static_cast<DWORD>(infoBytes)) != FALSE;
+}
+
 inline bool EnsureDirAndRotateLocked() {
-    static bool dirCreated = false;
-    if (!dirCreated) {
-        CreateDirectoryW(kLogDir, nullptr);
-        dirCreated = true;
+    static bool dirChecked = false;
+    static bool dirSafe = false;
+    if (!dirChecked) {
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorA(
+                viper_ipc_sec::kLogDirSddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, nullptr
+            )) {
+            CreateDirectoryW(kLogDir, &sa);
+            LocalFree(sa.lpSecurityDescriptor);
+        }
+        HANDLE hDir = CreateFileW(
+            kLogDir,
+            READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            nullptr
+        );
+        if (hDir != INVALID_HANDLE_VALUE) {
+            BY_HANDLE_FILE_INFORMATION dinfo{};
+            dirSafe = GetFileInformationByHandle(hDir, &dinfo)
+                && (dinfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+                && (dinfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+                && viper_ipc_sec::VerifyLogDirectorySecurity(hDir);
+            CloseHandle(hDir);
+        }
+        dirChecked = true;
     }
-    if (IsReparsePointPath(kLogDir) || IsReparsePointPath(kLogPath) || IsReparsePointPath(kLogOldPath)) {
+    if (!dirSafe || IsReparsePointPath(kLogDir) || IsReparsePointPath(kLogPath) || IsReparsePointPath(kLogOldPath)) {
         return false;
     }
 
-    WIN32_FILE_ATTRIBUTE_DATA attr{};
-    if (GetFileAttributesExW(kLogPath, GetFileExInfoStandard, &attr)) {
-        if ((attr.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-            return false;
+    HANDLE hExisting = CreateFileW(
+        kLogPath,
+        DELETE | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr
+    );
+    if (hExisting != INVALID_HANDLE_VALUE) {
+        BY_HANDLE_FILE_INFORMATION info{};
+        const bool ok = GetFileInformationByHandle(hExisting, &info)
+            && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+        if (ok) {
+            const ULONGLONG size =
+                (static_cast<ULONGLONG>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+            if (size >= kMaxLogBytes) {
+                RotateLogHandleSafe(hExisting);
+            }
         }
-        const ULONGLONG size =
-            (static_cast<ULONGLONG>(attr.nFileSizeHigh) << 32) | attr.nFileSizeLow;
-        if (size >= kMaxLogBytes) {
-            MoveFileExW(kLogPath, kLogOldPath, MOVEFILE_REPLACE_EXISTING);
-        }
+        CloseHandle(hExisting);
+        if (!ok) return false;
     }
     return true;
 }

@@ -6,6 +6,7 @@ import 'package:viper4windows/services/profile_file_manager.dart';
 import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/utils/folder_launcher.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
@@ -256,6 +257,7 @@ class _StudioHeaderState extends State<StudioHeader> {
         final isTight = effW < 960;
         final isCompact = effW < 1160;
         final showPipelineBadge = effW >= 1220;
+        final showPipelineLivePeak = effW >= 1360;
         final barHeight = (44.0 + (textScale - 1.0) * 10.0).clamp(44.0, 58.0);
 
         return Container(
@@ -286,7 +288,10 @@ class _StudioHeaderState extends State<StudioHeader> {
               _buildBrandAndStatus(state, l, isTight),
               if (showPipelineBadge) ...[
                 const SizedBox(width: 8),
-                AudioPipelineHeaderBadge(onTap: widget.onOpenDriver),
+                AudioPipelineHeaderBadge(
+                  onTap: widget.onOpenDriver,
+                  showLivePeak: showPipelineLivePeak,
+                ),
               ],
 
               const SizedBox(width: 8),
@@ -753,7 +758,7 @@ class _StudioHeaderState extends State<StudioHeader> {
             ? stats.loudnessMatchGainDb.clamp(-48.0, 48.0)
             : 0.0;
         return buildChip(
-          'LUFS ${deltaDb >= 0 ? "+" : ""}${deltaDb.toStringAsFixed(1)}dB',
+          'LUFS ${formatSignedDb(deltaDb, suffix: "dB")}',
         );
       },
     );

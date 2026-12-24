@@ -773,6 +773,9 @@ class _StudioWorkstationViewState extends State<StudioWorkstationView> {
   bool? _userMeterBridgeOverride;
   bool _restartingAudio = false;
   final Map<StudioNavItem, Widget> _pageCache = {};
+  ViperState? _missingAssetState;
+  ({int id, String title, String detail})? _activeMissingNotice;
+  Timer? _missingNoticeTimer;
 
   @override
   void initState() {
@@ -781,6 +784,68 @@ class _StudioWorkstationViewState extends State<StudioWorkstationView> {
     _userSidebarOverride = widget.userSidebarOverride;
     _userMeterBridgeOverride = widget.userMeterBridgeOverride;
     _pageCache[_selectedNav] = _createPage(_selectedNav);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final state = Provider.of<ViperState>(context, listen: false);
+    if (!identical(_missingAssetState, state)) {
+      _missingAssetState?.missingAssetNotifier.removeListener(
+        _onMissingAssetChanged,
+      );
+      _missingAssetState = state;
+      state.missingAssetNotifier.addListener(_onMissingAssetChanged);
+      final existing = state.missingAssetNotifier.value;
+      if (existing != null && existing.id != state.lastShownMissingAssetId) {
+        state.lastShownMissingAssetId = existing.id;
+        _activeMissingNotice = existing;
+        _armMissingNoticeTimer();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _missingNoticeTimer?.cancel();
+    _missingAssetState?.missingAssetNotifier.removeListener(
+      _onMissingAssetChanged,
+    );
+    super.dispose();
+  }
+
+  void _armMissingNoticeTimer() {
+    _missingNoticeTimer?.cancel();
+    _missingNoticeTimer = Timer(const Duration(seconds: 6), () {
+      if (!mounted) return;
+      setState(() => _activeMissingNotice = null);
+    });
+  }
+
+  void _dismissMissingNotice() {
+    _missingNoticeTimer?.cancel();
+    _missingAssetState?.clearMissingAssetNotice();
+    if (mounted && _activeMissingNotice != null) {
+      setState(() => _activeMissingNotice = null);
+    }
+  }
+
+  void _onMissingAssetChanged() {
+    if (!mounted) return;
+    final state = _missingAssetState;
+    final notice = state?.missingAssetNotifier.value;
+    if (state == null) return;
+    if (notice == null) {
+      _missingNoticeTimer?.cancel();
+      if (_activeMissingNotice != null) {
+        setState(() => _activeMissingNotice = null);
+      }
+      return;
+    }
+    if (notice.id == state.lastShownMissingAssetId) return;
+    state.lastShownMissingAssetId = notice.id;
+    setState(() => _activeMissingNotice = notice);
+    _armMissingNoticeTimer();
   }
 
   void _selectNav(StudioNavItem item) {
@@ -889,6 +954,29 @@ class _StudioWorkstationViewState extends State<StudioWorkstationView> {
                                         child: KeyedSubtree(
                                           key: ValueKey(entry.key),
                                           child: entry.value,
+                                        ),
+                                      ),
+                                    ),
+                                  if (_activeMissingNotice != null)
+                                    Positioned(
+                                      right: 14,
+                                      bottom: 14,
+                                      child: ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          maxWidth: 440,
+                                        ),
+                                        child: InfoBar(
+                                          key: const ValueKey(
+                                            'missing_asset_infobar',
+                                          ),
+                                          title: Text(
+                                            _activeMissingNotice!.title,
+                                          ),
+                                          content: Text(
+                                            _activeMissingNotice!.detail,
+                                          ),
+                                          severity: InfoBarSeverity.warning,
+                                          onClose: _dismissMissingNotice,
                                         ),
                                       ),
                                     ),

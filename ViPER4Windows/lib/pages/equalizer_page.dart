@@ -10,6 +10,7 @@ import 'package:viper4windows/models/eq_presets.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/utils/ddc_math.dart';
 import 'package:viper4windows/widgets/ddc_response_plot.dart';
 import 'package:viper4windows/widgets/eq_band_inspector.dart';
@@ -838,7 +839,7 @@ class _EqualizerPageState extends State<EqualizerPage> {
                   message: 'Perceptual pink-weighted Auto-Gain loudness compensation',
                   child: _barPill(
                     label: eq.autoGain
-                        ? (compact ? 'AG ${agDb.toStringAsFixed(1)}' : 'Auto ${agDb >= 0 ? "+" : ""}${agDb.toStringAsFixed(1)}dB')
+                        ? (compact ? 'AG ${formatSignedDb(agDb, suffix: "")}' : 'Auto ${formatSignedDb(agDb, suffix: "dB")}')
                         : (compact ? 'AG' : 'Auto-Gain'),
                     sizerSamples: compact
                         ? const ['AG -12.0', 'AG']
@@ -1264,7 +1265,7 @@ class _EqualizerPageState extends State<EqualizerPage> {
                                 ),
                                 // Gain LCD
                                 lcdBox(
-                                  '${b.gain >= 0 ? "+" : ""}${b.gain.toStringAsFixed(1)}',
+                                  formatSignedDb(b.gain, suffix: ''),
                                   semanticLabel: 'Band ${i + 1} Gain ${b.gain.toStringAsFixed(1)} dB',
                                   textColor: b.enabled
                                       ? (b.gain.abs() > 0.05 ? AppColors.accentText : AppColors.enabledText)
