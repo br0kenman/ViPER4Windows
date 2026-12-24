@@ -99,10 +99,10 @@ void ApoDspLogSink(const char *level, const char *msg) {
 } // namespace
 
 #ifndef VERSION_NAME
-#define VERSION_NAME "2.1.2"
+#define VERSION_NAME "2.1.3"
 #endif
 #ifndef VERSION_CODE
-#define VERSION_CODE 261227
+#define VERSION_CODE 261228
 #endif
 
 #define VIPER_STRINGIFY2(x) #x

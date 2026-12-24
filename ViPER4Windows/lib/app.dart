@@ -1,19 +1,10 @@
 import 'dart:async';
-import 'dart:ffi' as ffi;
 import 'dart:io';
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:cupertino_ui/cupertino_ui.dart'
     show GlobalCupertinoLocalizations;
-import 'package:ffi/ffi.dart' show calloc;
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:win32/win32.dart'
-    show
-        GetMonitorInfo,
-        MONITORINFO,
-        MONITOR_DEFAULTTONEAREST,
-        MonitorFromPoint,
-        POINT;
 import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;
 import 'package:path/path.dart' as p;
 import 'package:flutter_localizations/flutter_localizations.dart'
@@ -41,6 +32,7 @@ import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/studio_automation_service.dart';
 import 'package:viper4windows/services/studio_meter_native_service.dart';
+import 'package:viper4windows/services/win32_monitor_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
@@ -119,8 +111,10 @@ class _ShellState extends State<_Shell> with WindowListener {
   PopOutDockMode?
   _activeDockMode; // Always-on-Top Pop-Out Dock (Compact Meter or Studio Strip)
   bool _dockBusy = false;
+  bool _dockDrawerOpen = false;
   bool _wasMaximizedBeforeDock = false;
   Rect? _preDockBounds;
+  Rect? _preDrawerDockBounds;
   // Lifted StudioWorkstationView state so entering/exiting Pop-Out Dock preserves route & layout.
   StudioNavItem _selectedNav = StudioNavItem.equalizer;
   bool? _userSidebarOverride;
@@ -287,41 +281,14 @@ class _ShellState extends State<_Shell> with WindowListener {
   }
 
   static bool _isValidStudioBounds(Rect b) =>
-      b.width >= 600 && b.height >= 400 && b.left > -10000 && b.top > -10000;
-
-  /// Query the active monitor's logical work area on Windows so switching from
-  /// Compact Meter (`780px`) to Studio Strip (`960px`) near the right edge shifts
-  /// left onto the screen instead of clipping EXPAND / Minimize off-monitor.
-  Rect? _currentMonitorWorkAreaLogical(Rect windowBoundsLogical) {
-    if (!Platform.isWindows || Platform.environment['FLUTTER_TEST'] == 'true') {
-      return null;
-    }
-    if (!mounted) return null;
-    final dpr = View.of(context).devicePixelRatio;
-    if (dpr <= 0) return null;
-    final pt = calloc<POINT>();
-    final mi = calloc<MONITORINFO>();
-    try {
-      pt.ref.x = (windowBoundsLogical.center.dx * dpr).round();
-      pt.ref.y = (windowBoundsLogical.center.dy * dpr).round();
-      final hMon = MonitorFromPoint(pt.ref, MONITOR_DEFAULTTONEAREST);
-      if (hMon == 0) return null;
-      mi.ref.cbSize = ffi.sizeOf<MONITORINFO>();
-      if (GetMonitorInfo(hMon, mi) == 0) return null;
-      final rc = mi.ref.rcWork;
-      return Rect.fromLTRB(
-        rc.left / dpr,
-        rc.top / dpr,
-        rc.right / dpr,
-        rc.bottom / dpr,
-      );
-    } catch (_) {
-      return null;
-    } finally {
-      calloc.free(pt);
-      calloc.free(mi);
-    }
-  }
+      b.left.isFinite &&
+      b.top.isFinite &&
+      b.width.isFinite &&
+      b.height.isFinite &&
+      b.width >= 600 &&
+      b.height >= 400 &&
+      b.left > -30000 &&
+      b.top > -30000;
 
   Future<void> _hideDockToTray() async {
     if (_viper.tempBypass) {
@@ -372,13 +339,15 @@ class _ShellState extends State<_Shell> with WindowListener {
     }
     _dockBusy = true;
     final prevMode = _activeDockMode;
+    final prevDrawerOpen = _dockDrawerOpen;
+    final prevPreDrawerBounds = _preDrawerDockBounds;
     final enteringFromStudio = prevMode == null;
     try {
       final wasVisible = await windowManager.isVisible();
       final wasMinimized = await windowManager.isMinimized();
       final wasMaximized = await windowManager.isMaximized();
-      final b = await windowManager.getBounds();
-      final offScreen = b.left <= -10000 || b.top <= -10000 || !wasVisible;
+      var b = await windowManager.getBounds();
+      final offScreen = b.left <= -30000 || b.top <= -30000 || !wasVisible;
 
       if (enteringFromStudio) {
         _wasMaximizedBeforeDock = wasMaximized;
@@ -398,16 +367,27 @@ class _ShellState extends State<_Shell> with WindowListener {
         }
         if (wasMaximized) {
           await windowManager.unmaximize();
+          b = await windowManager.getBounds();
         }
-      } else if (wasMaximized) {
-        await windowManager.unmaximize();
+      } else {
+        if (wasMinimized) {
+          await windowManager.restore();
+        }
+        if (wasMaximized) {
+          await windowManager.unmaximize();
+        }
+        b = await windowManager.getBounds();
       }
 
       // Switch Flutter subtree to the compact dock BEFORE shrinking the Win32
       // HWND to 148px height so StudioWorkstationView never receives a transient
       // RenderFlex overflow frame.
       if (mounted) {
-        setState(() => _activeDockMode = mode);
+        setState(() {
+          _dockDrawerOpen = false;
+          _preDrawerDockBounds = null;
+          _activeDockMode = mode;
+        });
         await WidgetsBinding.instance.endOfFrame;
       }
 
@@ -421,28 +401,32 @@ class _ShellState extends State<_Shell> with WindowListener {
         await windowManager.setSize(mode.defaultSize);
         await windowManager.center();
       } else {
+        final dpr = mounted ? View.of(context).devicePixelRatio : 1.0;
         final curBounds = enteringFromStudio
             ? b
-            : await windowManager.getBounds();
-        final workArea = _currentMonitorWorkAreaLogical(curBounds);
-        if (workArea != null &&
-            curBounds.left + mode.defaultSize.width > workArea.right) {
-          final clampedLeft = (workArea.right - mode.defaultSize.width)
-              .clamp(workArea.left, workArea.right)
+            : (prevDrawerOpen && prevPreDrawerBounds != null
+                ? Rect.fromLTWH(
+                    b.left,
+                    prevPreDrawerBounds.top,
+                    mode.defaultSize.width,
+                    mode.defaultSize.height,
+                  )
+                : await windowManager.getBounds());
+        final workArea = Win32MonitorService.workAreaForWindow(
+          curBounds,
+          fallbackDpr: dpr,
+        );
+        if (workArea != null) {
+          final targetW = min(mode.defaultSize.width, max(320.0, workArea.width));
+          final targetH = min(mode.defaultSize.height, max(118.0, workArea.height));
+          final clampedLeft = curBounds.left
+              .clamp(workArea.left, max(workArea.left, workArea.right - targetW))
               .toDouble();
           final clampedTop = curBounds.top
-              .clamp(
-                workArea.top,
-                max(workArea.top, workArea.bottom - mode.defaultSize.height),
-              )
+              .clamp(workArea.top, max(workArea.top, workArea.bottom - targetH))
               .toDouble();
           await windowManager.setBounds(
-            Rect.fromLTWH(
-              clampedLeft,
-              clampedTop,
-              mode.defaultSize.width,
-              mode.defaultSize.height,
-            ),
+            Rect.fromLTWH(clampedLeft, clampedTop, targetW, targetH),
           );
         } else {
           await windowManager.setSize(mode.defaultSize);
@@ -456,7 +440,11 @@ class _ShellState extends State<_Shell> with WindowListener {
     } catch (e) {
       _log.warning('Failed to enter ${mode.label} mode: $e');
       if (mounted) {
-        setState(() => _activeDockMode = prevMode);
+        setState(() {
+          _activeDockMode = prevMode;
+          _dockDrawerOpen = prevDrawerOpen;
+          _preDrawerDockBounds = prevPreDrawerBounds;
+        });
       }
       if (enteringFromStudio) {
         _wasMaximizedBeforeDock = false;
@@ -475,9 +463,23 @@ class _ShellState extends State<_Shell> with WindowListener {
   Future<void> _exitDock() async {
     if (_dockBusy || _activeDockMode == null) return;
     _dockBusy = true;
+    final prevMode = _activeDockMode;
     try {
+      if (_dockDrawerOpen && mounted) {
+        setState(() {
+          _dockDrawerOpen = false;
+          _preDrawerDockBounds = null;
+        });
+        await WidgetsBinding.instance.endOfFrame;
+      } else {
+        _dockDrawerOpen = false;
+        _preDrawerDockBounds = null;
+      }
       if (_viper.tempBypass) {
         _viper.setTempBypass(false);
+      }
+      if (await windowManager.isMinimized()) {
+        await windowManager.restore();
       }
       if (await windowManager.isMaximized()) {
         await windowManager.unmaximize();
@@ -504,6 +506,9 @@ class _ShellState extends State<_Shell> with WindowListener {
       unawaited(_updateTrayMenu());
     } catch (e) {
       _log.warning('Failed to exit Pop-Out Dock mode: $e');
+      if (mounted && _activeDockMode == null && prevMode != null) {
+        setState(() => _activeDockMode = prevMode);
+      }
     } finally {
       _dockBusy = false;
     }
@@ -520,6 +525,149 @@ class _ShellState extends State<_Shell> with WindowListener {
       await _exitDock();
     } else {
       await _enterDock(mode);
+    }
+  }
+
+  /// Auto-expands/restores the Pop-Out Dock Win32 HWND when opening or closing
+  /// the unified Settings Drawer (shifting upward if anchored near the taskbar).
+  Future<void> _setDockSettingsDrawerOpen(bool open) async {
+    if (_dockBusy || _activeDockMode == null || _dockDrawerOpen == open) return;
+    _dockBusy = true;
+    final prevOpen = _dockDrawerOpen;
+    final prevPreBounds = _preDrawerDockBounds;
+    try {
+      if (await windowManager.isMinimized()) {
+        await windowManager.restore();
+      }
+      if (await windowManager.isMaximized()) {
+        await windowManager.unmaximize();
+      }
+      final dpr = mounted ? View.of(context).devicePixelRatio : 1.0;
+      if (open) {
+        final cur = await windowManager.getBounds();
+        if (cur.left <= -30000 || cur.top <= -30000) return;
+        final workArea = Win32MonitorService.workAreaForWindow(
+              cur,
+              fallbackDpr: dpr,
+            ) ??
+            const Rect.fromLTWH(0, 0, 1920, 1040);
+        final bool modular =
+            _activeDockMode == PopOutDockMode.compactMeters &&
+            VisualizerPrefs.instance.vizCompactDockTab == 9;
+        final target = Win32MonitorService.computeDrawerExpandedBounds(
+          currentBounds: cur,
+          workArea: workArea,
+          drawerExtraHeight: modular ? 290.0 : 210.0,
+        );
+        await windowManager.setBounds(target);
+        _preDrawerDockBounds = cur;
+        await WidgetsBinding.instance.endOfFrame;
+        if (mounted) {
+          setState(() => _dockDrawerOpen = true);
+        }
+      } else {
+        final curExpanded = await windowManager.getBounds();
+        if (mounted) {
+          setState(() => _dockDrawerOpen = false);
+          await WidgetsBinding.instance.endOfFrame;
+        }
+        final restore = _preDrawerDockBounds;
+        _preDrawerDockBounds = null;
+        if (restore != null) {
+          // Preserve any user drag position made while Settings Drawer was open,
+          // restoring compact width/height anchored cleanly inside the work area.
+          final workArea = Win32MonitorService.workAreaForWindow(
+                curExpanded,
+                fallbackDpr: dpr,
+              ) ??
+              const Rect.fromLTWH(0, 0, 1920, 1040);
+          final bool anchoredBottom =
+              (curExpanded.bottom - workArea.bottom).abs() < 32.0;
+          final double targetW =
+              min(restore.width, max(320.0, workArea.width));
+          final double targetH =
+              min(restore.height, max(118.0, workArea.height));
+          final double left = curExpanded.left
+              .clamp(workArea.left, max(workArea.left, workArea.right - targetW))
+              .toDouble();
+          final double rawTop = anchoredBottom
+              ? (curExpanded.bottom - targetH)
+              : curExpanded.top;
+          final double top = rawTop
+              .clamp(workArea.top, max(workArea.top, workArea.bottom - targetH))
+              .toDouble();
+          await windowManager.setBounds(
+            Rect.fromLTWH(left, top, targetW, targetH),
+          );
+        }
+      }
+    } catch (e) {
+      _log.warning('Failed to toggle dock settings drawer: $e');
+      _preDrawerDockBounds = prevPreBounds;
+      if (mounted && _dockDrawerOpen != prevOpen) {
+        setState(() => _dockDrawerOpen = prevOpen);
+      }
+    } finally {
+      _dockBusy = false;
+    }
+  }
+
+  /// Anchors the active Pop-Out Dock to the Top or Bottom edge of its current
+  /// monitor work area (`rcWork`), or moves it cleanly onto another display
+  /// using physical virtual-desktop coordinates (safe on mixed-DPI displays).
+  Future<void> _repositionDock({
+    bool? toBottom,
+    DisplayMonitorInfo? targetMonitor,
+  }) async {
+    if (_dockBusy || _activeDockMode == null) return;
+    _dockBusy = true;
+    try {
+      if (await windowManager.isMinimized()) {
+        await windowManager.restore();
+      }
+      if (await windowManager.isMaximized()) {
+        await windowManager.unmaximize();
+      }
+      final dpr = mounted ? View.of(context).devicePixelRatio : 1.0;
+      final cur = await windowManager.getBounds();
+      if (cur.left <= -30000 || cur.top <= -30000) return;
+
+      final Rect targetWorkPhys = targetMonitor?.workAreaPhysical ??
+          Win32MonitorService.workAreaPhysicalForWindow(
+            cur,
+            windowDpr: dpr,
+          ) ??
+          const Rect.fromLTWH(0, 0, 1920, 1040);
+      final double targetDpr = targetMonitor?.dpiScale ?? dpr;
+      final double curCenterYPhys = cur.center.dy * dpr;
+      final bool anchorBottom = toBottom ??
+          ((curCenterYPhys - targetWorkPhys.top) > targetWorkPhys.height * 0.5);
+
+      final nextBounds =
+          Win32MonitorService.computeCrossMonitorEdgeBoundsLogical(
+        targetWorkAreaPhysical: targetWorkPhys,
+        targetMonitorDpr: targetDpr,
+        desiredLogicalSize: cur.size,
+        currentWindowDpr: dpr,
+        bottomEdge: anchorBottom,
+        currentPhysicalLeft: targetMonitor == null ? (cur.left * dpr) : null,
+      );
+      await windowManager.setBounds(nextBounds);
+      if (_preDrawerDockBounds != null) {
+        _preDrawerDockBounds =
+            Win32MonitorService.computeCrossMonitorEdgeBoundsLogical(
+          targetWorkAreaPhysical: targetWorkPhys,
+          targetMonitorDpr: targetDpr,
+          desiredLogicalSize: _preDrawerDockBounds!.size,
+          currentWindowDpr: dpr,
+          bottomEdge: anchorBottom,
+          currentPhysicalLeft: nextBounds.left * dpr,
+        );
+      }
+    } catch (e) {
+      _log.warning('Failed to reposition dock: $e');
+    } finally {
+      _dockBusy = false;
     }
   }
 
@@ -571,7 +719,7 @@ class _ShellState extends State<_Shell> with WindowListener {
     if (l == null) return;
     _trayBusy = true;
     try {
-      // Capture now (sync, context valid) — the quit closure below runs
+      // Capture now (sync, context valid): the quit closure below runs
       // asynchronously from a tray event, where context may be stale.
       final viper = context.read<ViperState>();
       _lastTrayMasterEnabled = viper.masterEnabled;
@@ -680,6 +828,11 @@ class _ShellState extends State<_Shell> with WindowListener {
         onExpandStudio: _exitDock,
         onSwitchToStrip: () => _enterDock(PopOutDockMode.studioStrip),
         onMinimizeToTray: _hideDockToTray,
+        settingsDrawerOpen: _dockDrawerOpen,
+        onToggleSettingsDrawer: _setDockSettingsDrawerOpen,
+        onRepositionTop: () => _repositionDock(toBottom: false),
+        onRepositionBottom: () => _repositionDock(toBottom: true),
+        onMoveToDisplay: (mon) => _repositionDock(targetMonitor: mon),
       );
     }
     if (_activeDockMode == PopOutDockMode.studioStrip) {
@@ -687,6 +840,11 @@ class _ShellState extends State<_Shell> with WindowListener {
         onExpandStudio: _exitDock,
         onSwitchToCompact: () => _enterDock(PopOutDockMode.compactMeters),
         onMinimizeToTray: _hideDockToTray,
+        settingsDrawerOpen: _dockDrawerOpen,
+        onToggleSettingsDrawer: _setDockSettingsDrawerOpen,
+        onRepositionTop: () => _repositionDock(toBottom: false),
+        onRepositionBottom: () => _repositionDock(toBottom: true),
+        onMoveToDisplay: (mon) => _repositionDock(targetMonitor: mon),
       );
     }
 

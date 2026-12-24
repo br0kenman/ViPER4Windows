@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/settings_service.dart';
+import 'package:viper4windows/services/studio_meter_native_service.dart';
 
 /// Shared, persisted display preferences for both the main [VisualizerBar] and
 /// the header [MiniAnalyzer].
@@ -40,6 +41,18 @@ class VisualizerPrefs extends ChangeNotifier {
     'Dual Waveform',
   ];
 
+  /// The 7 primary toggleable studio modules shown in the Modular Meter Bar
+  /// Enable/Disable Modules panel (1 to 7 active simultaneously).
+  static const List<String> modularToggleModules = [
+    'Spectrogram',
+    'Waveform',
+    'Loudness',
+    'Stereometer',
+    'VU Needle',
+    'Oscilloscope',
+    'Spectrum',
+  ];
+
   static const List<String> paneContentOptions = [
     'Oscilloscope',
     'Spectrogram',
@@ -55,6 +68,72 @@ class VisualizerPrefs extends ChangeNotifier {
     'LED Bars',
     'Smooth Line',
     'Mirror Bars',
+    'Color Bars',
+    'Both',
+  ];
+
+  static const List<String> spectrumHudModes = [
+    'Off',
+    'Dynamic',
+    'Static',
+  ];
+
+  static const List<String> spectrumFreqLinesModes = [
+    'Off',
+    'On',
+    'Bright',
+  ];
+
+  static const List<String> spectrumTargetTracks = [
+    'None',
+    'Harman 2018',
+    'Pink Noise (-3 dB/oct)',
+    'Broadcast Flat',
+    'Custom File',
+  ];
+
+  static const List<String> loudnessModes = [
+    'LUFS: Momentary',
+    'LUFS: Short-Term',
+    'RMS: Fast',
+    'RMS: Slow',
+    'RMS +3: Fast',
+    'RMS +3: Slow',
+  ];
+
+  static const List<String> waveChannel1Options = [
+    'Left',
+    'Right',
+    'Mid',
+    'Side',
+  ];
+
+  static const List<String> waveChannel2Options = [
+    'Off',
+    'Left',
+    'Right',
+    'Mid',
+    'Side',
+  ];
+
+  static const List<String> waveHistoryModes = [
+    'Off',
+    'Fast',
+    'Slow',
+  ];
+
+  static const List<String> vuChannels = [
+    'Stereo',
+    'Left',
+    'Right',
+    'Mid',
+    'Side',
+    'LRmax',
+  ];
+
+  static const List<String> vuDialStyles = [
+    'Style 1',
+    'Style 2',
   ];
 
   static const List<String> spectrumColorModes = [
@@ -146,17 +225,27 @@ class VisualizerPrefs extends ChangeNotifier {
   ];
 
   static const List<String> spectrogramPalettes = [
-    'Magma',
     'Ultraviolet Magma',
+    'Magma',
+    'Inferno',
+    'Plasma',
+    'Viridis',
+    'Mako',
+    'Rocket',
+    'Crest',
+    'Flare',
+    'Cubehelix',
     'Frost Ice',
     'Thermal Fire',
-    'Rainbow',
     'Monochrome',
+    'Rainbow',
   ];
 
   static const List<String> stereoDisplayModes = [
-    'Linear',
-    'Scaled',
+    'Scaled - Unipolar',
+    'Scaled - Bipolar',
+    'Linear - Unipolar',
+    'Linear - Bipolar',
     'Lissajous',
   ];
 
@@ -167,8 +256,9 @@ class VisualizerPrefs extends ChangeNotifier {
   ];
 
   static const List<String> stereoCorrelationModes = [
-    'Multi-Band',
+    'Off',
     'Single-Band',
+    'Multi-Band',
   ];
 
   static const List<String> oscStyles = [
@@ -202,6 +292,8 @@ class VisualizerPrefs extends ChangeNotifier {
     vizStripGenre = 'EDM';
     vizMeterBarPreset = 0;
     vizMeterBarPanes = null;
+    vizMeterBarWeights = {};
+    vizDisplayTrimDb = 0.0;
     vizCollapsed = false;
     vizHeightPreset = 0;
     scrollDirection = 'Right-to-Left';
@@ -213,10 +305,22 @@ class VisualizerPrefs extends ChangeNotifier {
     spectrumFftScale = 'Logarithmic';
     spectrumChannel = 'Left / Right';
     spectrumSmoothing = 0.08;
+    spectrumTiltDb = 0.0;
+    spectrumRangeDb = 72.0;
+    spectrumCenterDb = -30.0;
     spectrumShowPeakHud = true;
     spectrumShowPeakHold = false;
     spectrumShowSlopeLine = false;
     spectrumInlineHud = false;
+    spectrumHudMode = 'Dynamic';
+    spectrumFreqLinesMode = 'On';
+    spectrumThreshFollowsSlope = false;
+    spectrumThresholdEnabled = false;
+    spectrumThresholdDb = -24.0;
+    spectrumShowTargetCurve = true;
+    spectrumTargetTrack = 'None';
+    spectrumTargetOffsetDb = 0.0;
+    spectrumTargetSpreadDb = 3.0;
     vizFreqStyle = 'Lines';
     vizFreqScale = 'Logarithmic';
     vizFreqChannel = 'L+R';
@@ -224,7 +328,11 @@ class VisualizerPrefs extends ChangeNotifier {
     stereoColorMode = 'Multi-Band';
     stereoCorrelationMode = 'Multi-Band';
     stereoStaticColor = const Color(0xFFFFFFFF);
+    stereoPointSize = 0.0;
+    stereoNormalize = false;
+    stereoShowGuides = true;
     vuStyle = 'Broadcast Level Meter';
+    vuDialStyle = 'Style 1';
     vuBallistics = 'Aggressive';
     vuColorTheme = 'Studio Cyan';
     vuCustomColor = const Color(0xFF38BDF8);
@@ -238,6 +346,9 @@ class VisualizerPrefs extends ChangeNotifier {
     waveColorMode = 'Multi-Band';
     waveStaticColor = const Color(0xFFFFFFFF);
     waveChannel = 'Left / Right';
+    waveChannel1 = 'Left';
+    waveChannel2 = 'Right';
+    waveHistoryMode = 'Off';
     waveLoopMode = 'Scrolling';
     waveSpeed = 1.0;
     waveShowPeakHistory = true;
@@ -247,6 +358,9 @@ class VisualizerPrefs extends ChangeNotifier {
     vizSpectrogramLoopMode = 'Scrolling';
     vizSpectrogramMode = 'Sharp';
     vizSpectrogramTilt = 2.0;
+    vizSpectrogramFade = 0.0;
+    vizSpectrogramSpeed = 1.0;
+    vizSpectrogramLinkSpeed = true;
     vizSpectrogramFreqOverlay = true;
     vizSpectrogramPianoOverlay = false;
     vizLoudnessMode = 'LUFS: Momentary';
@@ -285,6 +399,8 @@ class VisualizerPrefs extends ChangeNotifier {
   String vizStripGenre = 'EDM';
   int vizMeterBarPreset = 0;
   List<String>? vizMeterBarPanes;
+  Map<String, double> vizMeterBarWeights = {};
+  double vizDisplayTrimDb = 0.0;
   bool vizCollapsed = false;
   int vizHeightPreset = 0;
   String scrollDirection = 'Right-to-Left';
@@ -297,10 +413,22 @@ class VisualizerPrefs extends ChangeNotifier {
   String spectrumFftScale = 'Logarithmic';
   String spectrumChannel = 'Left / Right';
   double spectrumSmoothing = 0.08;
+  double spectrumTiltDb = 0.0;
+  double spectrumRangeDb = 72.0;
+  double spectrumCenterDb = -30.0;
   bool spectrumShowPeakHud = true;
   bool spectrumShowPeakHold = false;
   bool spectrumShowSlopeLine = false;
   bool spectrumInlineHud = false;
+  String spectrumHudMode = 'Dynamic';
+  String spectrumFreqLinesMode = 'On';
+  bool spectrumThreshFollowsSlope = false;
+  bool spectrumThresholdEnabled = false;
+  double spectrumThresholdDb = -24.0;
+  bool spectrumShowTargetCurve = true;
+  String spectrumTargetTrack = 'None';
+  double spectrumTargetOffsetDb = 0.0;
+  double spectrumTargetSpreadDb = 3.0;
 
   String vizFreqStyle = 'Lines';
   String vizFreqScale = 'Logarithmic';
@@ -310,8 +438,12 @@ class VisualizerPrefs extends ChangeNotifier {
   String stereoColorMode = 'Multi-Band';
   String stereoCorrelationMode = 'Multi-Band';
   Color stereoStaticColor = const Color(0xFFFFFFFF);
+  double stereoPointSize = 0.0; // 0.0 = Auto, 1.0..3.5 px
+  bool stereoNormalize = false;
+  bool stereoShowGuides = true;
 
   String vuStyle = 'Broadcast Level Meter';
+  String vuDialStyle = 'Style 1';
   String vuBallistics = 'Aggressive';
   String vuColorTheme = 'Studio Cyan';
   Color vuCustomColor = const Color(0xFF38BDF8);
@@ -326,6 +458,9 @@ class VisualizerPrefs extends ChangeNotifier {
   String waveColorMode = 'Multi-Band';
   Color waveStaticColor = const Color(0xFFFFFFFF);
   String waveChannel = 'Left / Right';
+  String waveChannel1 = 'Left';
+  String waveChannel2 = 'Right';
+  String waveHistoryMode = 'Off';
   String waveLoopMode = 'Scrolling';
   double waveSpeed = 1.0;
   bool waveShowPeakHistory = true;
@@ -336,8 +471,109 @@ class VisualizerPrefs extends ChangeNotifier {
   String vizSpectrogramLoopMode = 'Scrolling';
   String vizSpectrogramMode = 'Sharp';
   double vizSpectrogramTilt = 2.0;
+  double vizSpectrogramFade = 0.0;
+  double vizSpectrogramSpeed = 1.0;
+  bool vizSpectrogramLinkSpeed = true;
   bool vizSpectrogramFreqOverlay = true;
   bool vizSpectrogramPianoOverlay = false;
+
+  /// Unified Color Map selector synced with Spectrogram, Spectrum Color Bars,
+  /// and Waveform Color Map modes.
+  String get vizColorMap => vizSpectrogramPalette;
+  set vizColorMap(String value) {
+    final normalized = value == 'Ultraviolet' ? 'Ultraviolet Magma' : value;
+    if (spectrogramPalettes.contains(normalized)) {
+      vizSpectrogramPalette = normalized;
+    }
+  }
+
+  /// Canonical 5-mode label for [stereoDisplayMode] (maps legacy 'Linear' ->
+  /// 'Linear - Bipolar' and 'Scaled' -> 'Scaled - Unipolar').
+  String get canonicalStereoDisplayMode {
+    if (stereoDisplayMode == 'Linear') return 'Linear - Bipolar';
+    if (stereoDisplayMode == 'Scaled') return 'Scaled - Unipolar';
+    return stereoDisplayMode;
+  }
+
+  /// Effective vertical dB bounds derived from [spectrumCenterDb] and
+  /// [spectrumRangeDb] (default -66..+6 dB matching calibrated 0 dBFS FFT).
+  double get spectrumMinDb =>
+      (spectrumCenterDb - spectrumRangeDb * 0.5).clamp(-120.0, 0.0);
+  double get spectrumMaxDb =>
+      (spectrumCenterDb + spectrumRangeDb * 0.5).clamp(spectrumMinDb + 12.0, 24.0);
+
+  /// Applies a Modular Meter Bar preset cleanly while preserving custom
+  /// live prefs sync (always resets diagonal slope/threshold to Off).
+  void applyMeterBarPresetDefaults(
+    int index, {
+    required String spectrogramPalette,
+    required String stereoMode,
+    required String stereoColor,
+    required Color stereoColorStatic,
+    required String specColorMode,
+    required Color specColorStatic,
+    required bool specInlineHud,
+    required String waveformStyle,
+    required Color oscTraceColor,
+  }) {
+    update(() {
+      vizMeterBarPreset = index.clamp(0, meterBarPresets.length - 1);
+      vizMeterBarPanes = null;
+      vizMeterBarWeights = {};
+      vizSpectrogramPalette = spectrogramPalette;
+      stereoDisplayMode = stereoMode;
+      stereoColorMode = stereoColor;
+      stereoStaticColor = stereoColorStatic;
+      spectrumColorMode = specColorMode;
+      spectrumColor = specColorStatic;
+      spectrumInlineHud = specInlineHud;
+      // Preserve user's spectrumHudMode (Dynamic/Static/Off) so switching
+      // presets never silently kills interactive hover crosshairs.
+      spectrumShowSlopeLine = false;
+      spectrumThresholdEnabled = false;
+      waveStyle = waveformStyle;
+      vizOscColor = oscTraceColor;
+    });
+  }
+
+  /// Syncs [waveChannel1]/[waveChannel2] from legacy single [waveChannel].
+  void syncWaveChannelsFromLegacy(String channel) {
+    waveChannel = channel;
+    switch (channel) {
+      case 'Mid / Side':
+        waveChannel1 = 'Mid';
+        waveChannel2 = 'Side';
+      case 'Left':
+        waveChannel1 = 'Left';
+        waveChannel2 = 'Off';
+      case 'Right':
+        waveChannel1 = 'Right';
+        waveChannel2 = 'Off';
+      case 'Mid':
+        waveChannel1 = 'Mid';
+        waveChannel2 = 'Off';
+      case 'Side':
+        waveChannel1 = 'Side';
+        waveChannel2 = 'Off';
+      case 'Left / Right':
+      default:
+        waveChannel1 = 'Left';
+        waveChannel2 = 'Right';
+    }
+  }
+
+  /// Syncs legacy [waveChannel] string from dual [waveChannel1]/[waveChannel2].
+  void syncLegacyWaveChannelFromDual() {
+    if (waveChannel1 == 'Left' && waveChannel2 == 'Right') {
+      waveChannel = 'Left / Right';
+    } else if (waveChannel1 == 'Mid' && waveChannel2 == 'Side') {
+      waveChannel = 'Mid / Side';
+    } else if (waveChannel2 == 'Off') {
+      waveChannel = waveChannel1;
+    } else {
+      waveChannel = 'Left / Right';
+    }
+  }
 
   String vizLoudnessMode = 'LUFS: Momentary';
   String vizLoudnessStyle = 'Compact Peak + Badge';
@@ -415,11 +651,27 @@ class VisualizerPrefs extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Canonical family identifier for deduplicating modular meter bar panes.
+  static String modularPaneFamily(String paneType) {
+    if (paneType == 'Dual Waveform' || paneType == 'Waveform') return 'Waveform';
+    if (paneType == 'Peak + RMS' || paneType == 'Loudness') return 'Loudness';
+    return paneType;
+  }
+
   /// Hydrates visualizer preferences from a decoded settings map without disk I/O.
   void applyPrefsMap(Map<String, dynamic> data) {
-    int? readInt(String k) => data[k] is num ? (data[k] as num).toInt() : null;
-    double? readDouble(String k) =>
-        data[k] is num ? (data[k] as num).toDouble() : null;
+    int? readInt(String k) {
+      final v = data[k];
+      if (v is num && v.isFinite) return v.toInt();
+      return null;
+    }
+
+    double? readDouble(String k) {
+      final v = data[k];
+      if (v is num && v.isFinite) return v.toDouble();
+      return null;
+    }
+
     String? readStr(String k) => data[k] is String ? data[k] as String : null;
     bool? readBool(String k) => data[k] is bool ? data[k] as bool : null;
     Color? readColor(String k) {
@@ -472,8 +724,9 @@ class VisualizerPrefs extends ChangeNotifier {
 
     int? readLegacyKeyInt(bool Function(String k) match) {
       for (final entry in data.entries) {
-        if (match(entry.key) && entry.value is num) {
-          return (entry.value as num).toInt();
+        final val = entry.value;
+        if (match(entry.key) && val is num && val.isFinite) {
+          return val.toInt();
         }
       }
       return null;
@@ -501,14 +754,38 @@ class VisualizerPrefs extends ChangeNotifier {
     }
     final rawPanes = data['vizMeterBarPanes'];
     if (rawPanes is List) {
-      final cleaned = rawPanes
-          .whereType<String>()
-          .where(modularPaneTypes.contains)
-          .take(5)
-          .toList();
-      vizMeterBarPanes = cleaned.length >= 2 ? cleaned : null;
+      final seenFamilies = <String>{};
+      final cleaned = <String>[];
+      for (final item in rawPanes.take(64)) {
+        if (item is! String || !modularPaneTypes.contains(item)) continue;
+        final fam = modularPaneFamily(item);
+        if (seenFamilies.add(fam)) {
+          cleaned.add(item);
+          if (cleaned.length >= 7) break;
+        }
+      }
+      vizMeterBarPanes = cleaned.isNotEmpty ? cleaned : null;
     } else if (data.containsKey('vizMeterBarPanes')) {
       vizMeterBarPanes = null;
+    }
+    final rawWeights = data['vizMeterBarWeights'];
+    if (rawWeights is Map) {
+      final parsed = <String, double>{};
+      for (final entry in rawWeights.entries) {
+        if (entry.key is String &&
+            modularPaneTypes.contains(entry.key) &&
+            entry.value is num) {
+          final v = (entry.value as num).toDouble();
+          if (v.isFinite) {
+            parsed[entry.key as String] = v.clamp(6.0, 200.0);
+          }
+        }
+      }
+      vizMeterBarWeights = parsed;
+    }
+    final trimDb = readDouble('vizDisplayTrimDb');
+    if (trimDb != null && trimDb.isFinite) {
+      vizDisplayTrimDb = trimDb.clamp(-12.0, 12.0);
     }
     final stripTab =
         readInt('vizStripDockTab') ??
@@ -574,7 +851,19 @@ class VisualizerPrefs extends ChangeNotifier {
       spectrumChannel = sChRaw;
     }
     final sSmooth = readDouble('spectrumSmoothing');
-    if (sSmooth != null) spectrumSmoothing = sSmooth.clamp(0.0, 0.92);
+    if (sSmooth != null) spectrumSmoothing = sSmooth.clamp(0.0, 0.95);
+    final sTilt = readDouble('spectrumTiltDb');
+    if (sTilt != null && sTilt.isFinite) {
+      spectrumTiltDb = sTilt.clamp(-6.0, 6.0);
+    }
+    final sRange = readDouble('spectrumRangeDb');
+    if (sRange != null && sRange.isFinite) {
+      spectrumRangeDb = sRange.clamp(30.0, 120.0);
+    }
+    final sCenter = readDouble('spectrumCenterDb');
+    if (sCenter != null && sCenter.isFinite) {
+      spectrumCenterDb = sCenter.clamp(-90.0, 0.0);
+    }
     spectrumShowPeakHud =
         readBool('spectrumShowPeakHud') ?? spectrumShowPeakHud;
     spectrumShowPeakHold =
@@ -583,9 +872,44 @@ class VisualizerPrefs extends ChangeNotifier {
         readBool('spectrumShowSlopeLine') ?? spectrumShowSlopeLine;
     spectrumInlineHud =
         readBool('spectrumInlineHud') ?? spectrumInlineHud;
+    final sHud = readStr('spectrumHudMode');
+    if (sHud != null && spectrumHudModes.contains(sHud)) {
+      spectrumHudMode = sHud;
+    } else if (readBool('spectrumInlineHud') != null) {
+      spectrumHudMode = spectrumInlineHud ? 'Dynamic' : 'Off';
+    }
+    final sFreqLines = readStr('spectrumFreqLinesMode');
+    if (sFreqLines != null && spectrumFreqLinesModes.contains(sFreqLines)) {
+      spectrumFreqLinesMode = sFreqLines;
+    }
+    spectrumThreshFollowsSlope =
+        readBool('spectrumThreshFollowsSlope') ?? spectrumThreshFollowsSlope;
+    spectrumThresholdEnabled =
+        readBool('spectrumThresholdEnabled') ?? spectrumThresholdEnabled;
+    final sThrDb = readDouble('spectrumThresholdDb');
+    if (sThrDb != null && sThrDb.isFinite) {
+      spectrumThresholdDb = sThrDb.clamp(-90.0, 0.0);
+    }
+    spectrumShowTargetCurve =
+        readBool('spectrumShowTargetCurve') ?? spectrumShowTargetCurve;
+    final sTgtTrack = readStr('spectrumTargetTrack');
+    if (sTgtTrack != null && spectrumTargetTracks.contains(sTgtTrack)) {
+      spectrumTargetTrack = sTgtTrack;
+    }
+    final sTgtOff = readDouble('spectrumTargetOffsetDb');
+    if (sTgtOff != null && sTgtOff.isFinite) {
+      spectrumTargetOffsetDb = sTgtOff.clamp(-24.0, 24.0);
+    }
+    final sTgtSpr = readDouble('spectrumTargetSpreadDb');
+    if (sTgtSpr != null && sTgtSpr.isFinite) {
+      spectrumTargetSpreadDb = sTgtSpr.clamp(0.0, 12.0);
+    }
 
     final stDisp = readStr('stereoDisplayMode');
-    if (stDisp != null && stereoDisplayModes.contains(stDisp)) {
+    if (stDisp != null &&
+        (stereoDisplayModes.contains(stDisp) ||
+            stDisp == 'Linear' ||
+            stDisp == 'Scaled')) {
       stereoDisplayMode = stDisp;
     }
     final stCol = readStr('stereoColorMode');
@@ -597,9 +921,19 @@ class VisualizerPrefs extends ChangeNotifier {
       stereoCorrelationMode = stCorr;
     }
     stereoStaticColor = readColor('stereoStaticColor') ?? stereoStaticColor;
+    final stPt = readDouble('stereoPointSize');
+    if (stPt != null && stPt.isFinite) {
+      stereoPointSize = stPt <= 0.1 ? 0.0 : stPt.clamp(1.0, 3.5);
+    }
+    stereoNormalize = readBool('stereoNormalize') ?? stereoNormalize;
+    stereoShowGuides = readBool('stereoShowGuides') ?? stereoShowGuides;
 
     final vStyle = migrateStyle(readStr('vuStyle'), vuStyles);
     if (vStyle != null) vuStyle = vStyle;
+    final vDial = readStr('vuDialStyle');
+    if (vDial != null && vuDialStyles.contains(vDial)) {
+      vuDialStyle = vDial;
+    }
     final vBall = readStr('vuBallistics');
     if (vBall != null && vuBallisticsOptions.contains(vBall)) {
       vuBallistics = vBall;
@@ -621,8 +955,7 @@ class VisualizerPrefs extends ChangeNotifier {
     if (vTheme != null) vuColorTheme = vTheme;
     vuCustomColor = readColor('vuCustomColor') ?? vuCustomColor;
     final vCh = readStr('vuChannel');
-    if (vCh != null &&
-        const ['Stereo', 'Left', 'Right', 'Mid', 'Side'].contains(vCh)) {
+    if (vCh != null && vuChannels.contains(vCh)) {
       vuChannel = vCh;
     }
     final vCal = readDouble('vuCalDb');
@@ -643,9 +976,24 @@ class VisualizerPrefs extends ChangeNotifier {
     waveStaticColor = readColor('waveStaticColor') ?? waveStaticColor;
     final wChRaw = readStr('waveChannel');
     if (wChRaw == 'Stereo') {
-      waveChannel = 'Left / Right';
+      syncWaveChannelsFromLegacy('Left / Right');
     } else if (wChRaw != null && waveChannels.contains(wChRaw)) {
-      waveChannel = wChRaw;
+      syncWaveChannelsFromLegacy(wChRaw);
+    }
+    final wCh1 = readStr('waveChannel1');
+    if (wCh1 != null && waveChannel1Options.contains(wCh1)) {
+      waveChannel1 = wCh1;
+    }
+    final wCh2 = readStr('waveChannel2');
+    if (wCh2 != null && waveChannel2Options.contains(wCh2)) {
+      waveChannel2 = wCh2;
+    }
+    if (wCh1 != null || wCh2 != null) {
+      syncLegacyWaveChannelFromDual();
+    }
+    final wHist = readStr('waveHistoryMode');
+    if (wHist != null && waveHistoryModes.contains(wHist)) {
+      waveHistoryMode = wHist;
     }
     final wLoop = readStr('waveLoopMode');
     if (wLoop == 'Scrolling' || wLoop == 'Static') waveLoopMode = wLoop!;
@@ -653,8 +1001,9 @@ class VisualizerPrefs extends ChangeNotifier {
     if (wSpeed != null) waveSpeed = wSpeed.clamp(0.25, 3.0);
     waveShowPeakHistory = readBool('waveShowPeakHistory') ?? waveShowPeakHistory;
 
-    final spPal =
-        migrateStyle(readStr('vizSpectrogramPalette'), spectrogramPalettes);
+    final rawPal = readStr('vizSpectrogramPalette') ?? readStr('vizColorMap');
+    final normPal = rawPal == 'Ultraviolet' ? 'Ultraviolet Magma' : rawPal;
+    final spPal = migrateStyle(normPal, spectrogramPalettes);
     if (spPal != null) {
       vizSpectrogramPalette = spPal;
     }
@@ -677,19 +1026,24 @@ class VisualizerPrefs extends ChangeNotifier {
     }
     final spTilt = readDouble('vizSpectrogramTilt');
     if (spTilt != null) vizSpectrogramTilt = spTilt.clamp(-6.0, 6.0);
+    final spFade = readDouble('vizSpectrogramFade');
+    if (spFade != null && spFade.isFinite) {
+      vizSpectrogramFade = spFade.clamp(0.0, 1.0);
+    }
+    final spSpeed = readDouble('vizSpectrogramSpeed');
+    if (spSpeed != null && spSpeed.isFinite) {
+      vizSpectrogramSpeed = spSpeed.clamp(0.25, 3.0);
+    }
+    vizSpectrogramLinkSpeed =
+        readBool('vizSpectrogramLinkSpeed') ?? vizSpectrogramLinkSpeed;
     vizSpectrogramFreqOverlay =
         readBool('vizSpectrogramFreqOverlay') ?? vizSpectrogramFreqOverlay;
     vizSpectrogramPianoOverlay =
         readBool('vizSpectrogramPianoOverlay') ?? vizSpectrogramPianoOverlay;
 
-    final lMode = readStr('vizLoudnessMode');
-    if (lMode != null &&
-        const [
-          'LUFS: Momentary',
-          'LUFS: Short-Term',
-          'RMS: Fast',
-          'RMS: Slow',
-        ].contains(lMode)) {
+    final lModeRaw = readStr('vizLoudnessMode');
+    final lMode = lModeRaw == 'LUFS: Short Term' ? 'LUFS: Short-Term' : lModeRaw;
+    if (lMode != null && loudnessModes.contains(lMode)) {
       vizLoudnessMode = lMode;
     }
     final lStyle = readStr('vizLoudnessStyle');
@@ -705,8 +1059,12 @@ class VisualizerPrefs extends ChangeNotifier {
     if (oCycle == 'Single' || oCycle == 'Multi') vizOscCycle = oCycle!;
 
     if (data.containsKey('vizRecordingFolder')) {
-      final rf = readStr('vizRecordingFolder');
-      vizRecordingFolder = (rf != null && rf.trim().isNotEmpty) ? rf.trim() : null;
+      final rf = readStr('vizRecordingFolder')?.trim();
+      vizRecordingFolder = (rf != null &&
+              rf.isNotEmpty &&
+              StudioMeterNativeService.isSafeRecordingFolderPath(rf))
+          ? rf
+          : null;
     }
 
     for (int i = 0; i < miniPaneContent.length; i++) {
@@ -773,6 +1131,9 @@ class VisualizerPrefs extends ChangeNotifier {
       'vizMeterBarPanes': vizMeterBarPanes != null
           ? List<String>.of(vizMeterBarPanes!)
           : null,
+      'vizMeterBarWeights': Map<String, double>.of(vizMeterBarWeights),
+      'vizDisplayTrimDb': vizDisplayTrimDb,
+      'vizColorMap': vizSpectrogramPalette,
       'vizCollapsed': vizCollapsed,
       'vizHeightPreset': vizHeightPreset.clamp(0, 2),
       'vizScrollDirection': scrollDirection,
@@ -784,15 +1145,31 @@ class VisualizerPrefs extends ChangeNotifier {
       'spectrumFftScale': spectrumFftScale,
       'spectrumChannel': spectrumChannel,
       'spectrumSmoothing': spectrumSmoothing,
+      'spectrumTiltDb': spectrumTiltDb,
+      'spectrumRangeDb': spectrumRangeDb,
+      'spectrumCenterDb': spectrumCenterDb,
       'spectrumShowPeakHud': spectrumShowPeakHud,
       'spectrumShowPeakHold': spectrumShowPeakHold,
       'spectrumShowSlopeLine': spectrumShowSlopeLine,
       'spectrumInlineHud': spectrumInlineHud,
+      'spectrumHudMode': spectrumHudMode,
+      'spectrumFreqLinesMode': spectrumFreqLinesMode,
+      'spectrumThreshFollowsSlope': spectrumThreshFollowsSlope,
+      'spectrumThresholdEnabled': spectrumThresholdEnabled,
+      'spectrumThresholdDb': spectrumThresholdDb,
+      'spectrumShowTargetCurve': spectrumShowTargetCurve,
+      'spectrumTargetTrack': spectrumTargetTrack,
+      'spectrumTargetOffsetDb': spectrumTargetOffsetDb,
+      'spectrumTargetSpreadDb': spectrumTargetSpreadDb,
       'stereoDisplayMode': stereoDisplayMode,
       'stereoColorMode': stereoColorMode,
       'stereoCorrelationMode': stereoCorrelationMode,
       'stereoStaticColor': stereoStaticColor.toARGB32(),
+      'stereoPointSize': stereoPointSize,
+      'stereoNormalize': stereoNormalize,
+      'stereoShowGuides': stereoShowGuides,
       'vuStyle': vuStyle,
+      'vuDialStyle': vuDialStyle,
       'vuBallistics': vuBallistics,
       'vuColorTheme': vuColorTheme,
       'vizFreqStyle': vizFreqStyle,
@@ -809,6 +1186,9 @@ class VisualizerPrefs extends ChangeNotifier {
       'waveColorMode': waveColorMode,
       'waveStaticColor': waveStaticColor.toARGB32(),
       'waveChannel': waveChannel,
+      'waveChannel1': waveChannel1,
+      'waveChannel2': waveChannel2,
+      'waveHistoryMode': waveHistoryMode,
       'waveLoopMode': waveLoopMode,
       'waveSpeed': waveSpeed,
       'waveShowPeakHistory': waveShowPeakHistory,
@@ -818,6 +1198,9 @@ class VisualizerPrefs extends ChangeNotifier {
       'vizSpectrogramLoopMode': vizSpectrogramLoopMode,
       'vizSpectrogramMode': vizSpectrogramMode,
       'vizSpectrogramTilt': vizSpectrogramTilt,
+      'vizSpectrogramFade': vizSpectrogramFade,
+      'vizSpectrogramSpeed': vizSpectrogramSpeed,
+      'vizSpectrogramLinkSpeed': vizSpectrogramLinkSpeed,
       'vizSpectrogramFreqOverlay': vizSpectrogramFreqOverlay,
       'vizSpectrogramPianoOverlay': vizSpectrogramPianoOverlay,
       'vizLoudnessMode': vizLoudnessMode,
@@ -964,10 +1347,63 @@ class VizMath {
     });
   }
 
-  /// Calibrated spectrogram color palettes.
+  /// Calibrated 14 scientific & acoustic color maps (zero commercial brand names).
+  static Color _multiStopLerp(double x, List<Color> stops) {
+    final n = stops.length - 1;
+    final scaled = (x.clamp(0.0, 1.0)) * n;
+    final idx = scaled.floor().clamp(0, n - 1);
+    final t = (scaled - idx).clamp(0.0, 1.0);
+    return Color.lerp(stops[idx], stops[idx + 1], t)!;
+  }
+
+  static final Map<String, List<double>> _builtInTargetCache = {};
+
+  /// Generates (and caches) a calibrated 128-band acoustic reference curve in
+  /// linear amplitude for built-in Spectrum Target tracks (`Harman 2018`,
+  /// `Pink Noise (-3 dB/oct)`, `Broadcast Flat`). Returns null for `None` or
+  /// `Custom File`.
+  static List<double>? builtInTargetCurve(String trackName) {
+    if (trackName == 'None' || trackName == 'Custom File') return null;
+    final cached = _builtInTargetCache[trackName];
+    if (cached != null) return cached;
+    const double baseDb = -20.0;
+    const double nyquist = 20000.0;
+    final curve = List<double>.unmodifiable(
+      List<double>.generate(128, (i) {
+        final t = i / 127.0;
+        final freq = 20.0 * math.pow(nyquist / 20.0, t).toDouble();
+        final octFrom1k = math.log(freq / 1000.0) / math.ln2;
+        double db;
+        switch (trackName) {
+          case 'Harman 2018':
+            // Smooth acoustic listening contour: +4.5 dB sub-bass shelf (<120 Hz),
+            // flat midrange, gentle -1.0 dB/oct upper-treble taper above 4 kHz.
+            final lowShelf = 4.5 / (1.0 + math.pow(freq / 105.0, 2.0));
+            final highTaper = freq > 3500.0
+                ? -1.1 * (math.log(freq / 3500.0) / math.ln2)
+                : 0.0;
+            final presence = 1.6 *
+                math.exp(-math.pow(
+                    (math.log(freq / 2800.0) / math.ln2) / 0.85, 2.0));
+            db = baseDb + lowShelf + presence + highTaper;
+          case 'Pink Noise (-3 dB/oct)':
+            db = baseDb - 3.0 * octFrom1k;
+          case 'Broadcast Flat':
+          default:
+            db = baseDb;
+        }
+        return math.pow(10.0, db.clamp(-72.0, 0.0) / 20.0).toDouble();
+      }, growable: false),
+    );
+    _builtInTargetCache[trackName] = curve;
+    return curve;
+  }
+
+  /// Calibrated spectrogram and Color Map palettes (14 scientific ramps).
   static Color spectrogramColor(double normIntensity, String palette) {
     final x = normIntensity.isFinite ? normIntensity.clamp(0.0, 1.0) : 0.0;
     switch (palette) {
+      case 'Ultraviolet':
       case 'Ultraviolet Magma':
         // Deep indigo-black (#0C061D) -> rich violet (#460456) -> electric magenta (#E80191) -> fiery red-orange (#FF4518)
         if (x <= 0.01) return const Color(0xFF0C061D);
@@ -982,6 +1418,100 @@ class VizMath {
           return Color.lerp(const Color(0xFF8B0876), const Color(0xFFE80191), (x - 0.52) / 0.28)!;
         }
         return Color.lerp(const Color(0xFFE80191), const Color(0xFFFF4518), (x - 0.80) / 0.20)!;
+
+      case 'Inferno':
+        if (x <= 0.01) return const Color(0xFF06040D);
+        return _multiStopLerp(x, const [
+          Color(0xFF06040D),
+          Color(0xFF420A68),
+          Color(0xFF932667),
+          Color(0xFFDD513A),
+          Color(0xFFFCA50A),
+          Color(0xFFFCFFA4),
+        ]);
+
+      case 'Plasma':
+        if (x <= 0.01) return const Color(0xFF090624);
+        return _multiStopLerp(x, const [
+          Color(0xFF090624),
+          Color(0xFF46039F),
+          Color(0xFF9C179E),
+          Color(0xFFED7953),
+          Color(0xFFFB9F3A),
+          Color(0xFFF0F921),
+        ]);
+
+      case 'Viridis':
+        if (x <= 0.01) return const Color(0xFF0C0818);
+        return _multiStopLerp(x, const [
+          Color(0xFF0C0818),
+          Color(0xFF440154),
+          Color(0xFF3B528B),
+          Color(0xFF21918C),
+          Color(0xFF5EC962),
+          Color(0xFFFDE725),
+        ]);
+
+      case 'Mako':
+        if (x <= 0.01) return const Color(0xFF0B0405);
+        return _multiStopLerp(x, const [
+          Color(0xFF0B0405),
+          Color(0xFF2B1C35),
+          Color(0xFF354C8C),
+          Color(0xFF3487A6),
+          Color(0xFF54C9AD),
+          Color(0xFFDEF5E5),
+        ]);
+
+      case 'Rocket':
+        if (x <= 0.01) return const Color(0xFF03051A);
+        return _multiStopLerp(x, const [
+          Color(0xFF03051A),
+          Color(0xFF3F1B43),
+          Color(0xFF841E5A),
+          Color(0xFFCB1B4F),
+          Color(0xFFF16A48),
+          Color(0xFFFAEBDD),
+        ]);
+
+      case 'Crest':
+        if (x <= 0.01) return const Color(0xFF0A1424);
+        return _multiStopLerp(x, const [
+          Color(0xFF0A1424),
+          Color(0xFF1E3F6B),
+          Color(0xFF246F88),
+          Color(0xFF3C9C89),
+          Color(0xFF7EC68B),
+          Color(0xFFC7E9B4),
+        ]);
+
+      case 'Flare':
+        if (x <= 0.01) return const Color(0xFF14091D);
+        return _multiStopLerp(x, const [
+          Color(0xFF14091D),
+          Color(0xFF4B1D52),
+          Color(0xFF932964),
+          Color(0xFFD1495B),
+          Color(0xFFED7D53),
+          Color(0xFFF7C67E),
+        ]);
+
+      case 'Cubehelix':
+        if (x <= 0.01) return const Color(0xFF060609);
+        // Dave Green monotonic-luminance Cubehelix (start=0.5, rot=-1.5, hue=1.0)
+        final angle = 2.0 * math.pi * (0.5 / 3.0 - 1.5 * x);
+        final amp = 0.5 * x * (1.0 - x);
+        final cosA = math.cos(angle);
+        final sinA = math.sin(angle);
+        final r = (x + amp * (-0.14861 * cosA + 1.78277 * sinA)).clamp(0.0, 1.0);
+        final g = (x + amp * (-0.29227 * cosA - 0.90649 * sinA)).clamp(0.0, 1.0);
+        final b = (x + amp * (1.97294 * cosA)).clamp(0.0, 1.0);
+        return Color.fromARGB(
+          255,
+          (r * 255.0).round(),
+          (g * 255.0).round(),
+          (b * 255.0).round(),
+        );
 
       case 'Frost Ice':
         if (x <= 0.01) return const Color(0xFF070A12);

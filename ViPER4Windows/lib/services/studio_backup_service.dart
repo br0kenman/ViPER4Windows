@@ -55,7 +55,7 @@ class StudioRestoreResult {
 class StudioBackupService {
   static const String formatId = 'viper4windows-studio-backup';
   static const int formatVersion = 1;
-  static const String appVersion = '2.1.2';
+  static const String appVersion = '2.1.3';
 
   static const int maxEntries = 4096;
   static const int maxSingleEntryBytes = 4 * 1024 * 1024; // 4 MB per JSON file

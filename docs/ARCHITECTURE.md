@@ -1,4 +1,4 @@
-# Architecture: ViPER4Windows v2.1.2 (Studio Console Edition)
+# Architecture: ViPER4Windows v2.1.3 (Studio Console Edition)
 
 High-level technical architecture of the 64-bit Windows Audio Processing Object (APO) driver, lock-free shared-memory IPC layer, native Win32/WASAPI desktop bridge, and Flutter Studio Console. For full upstream open-source attribution, see [`../CREDITS.md`](../CREDITS.md).
 

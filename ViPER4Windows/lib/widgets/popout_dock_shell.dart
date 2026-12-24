@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:math' show exp, log, ln10, max, pow, sqrt;
+import 'dart:math' show exp, log, ln10, max, min, pow, sqrt;
 import 'dart:typed_data';
 
 import 'package:fluent_ui/fluent_ui.dart';
@@ -7,15 +7,18 @@ import 'package:provider/provider.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/services/studio_meter_native_service.dart';
+import 'package:viper4windows/services/win32_monitor_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
 import 'package:viper4windows/widgets/studio_strip_dock.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
+import 'package:viper4windows/widgets/meter_hover_overlay.dart';
 import 'package:viper4windows/widgets/mini_analyzer.dart';
 import 'package:viper4windows/widgets/modular_meter_bar.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
 import 'package:viper4windows/widgets/visualizer_painters.dart';
 import 'package:viper4windows/widgets/visualizer_prefs.dart';
+import 'package:viper4windows/widgets/visualizer_settings_drawer.dart';
 import 'package:window_manager/window_manager.dart';
 
 /// Distinct always-on-top pop-out monitoring dock styles.
@@ -61,7 +64,9 @@ class _DockHeaderBar extends StatelessWidget {
   final Future<void> Function() onExpandStudio;
   final Future<void> Function()? onMinimizeToTray;
   final VoidCallback? onOpenQuickSettings;
-  final FlyoutController? quickSettingsFlyout;
+  final bool settingsActive;
+  final VoidCallback? onOpenReposition;
+  final FlyoutController? repositionFlyout;
   final Color backgroundColor;
   final Color borderColor;
   final Color accentColor;
@@ -78,7 +83,9 @@ class _DockHeaderBar extends StatelessWidget {
     required this.onExpandStudio,
     required this.onMinimizeToTray,
     this.onOpenQuickSettings,
-    this.quickSettingsFlyout,
+    this.settingsActive = false,
+    this.onOpenReposition,
+    this.repositionFlyout,
     required this.backgroundColor,
     required this.borderColor,
     required this.accentColor,
@@ -119,10 +126,12 @@ class _DockHeaderBar extends StatelessWidget {
                   final effW = constraints.maxWidth / textScale;
                   final showTrailing = trailingWidget != null && effW >= 580.0;
                   final showPause = effW >= 460.0;
+                  final showReposition =
+                      onOpenReposition != null &&
+                      repositionFlyout != null &&
+                      effW >= 990.0;
                   final showQuickGear =
-                      onOpenQuickSettings != null &&
-                      quickSettingsFlyout != null &&
-                      effW >= 490.0;
+                      onOpenQuickSettings != null && effW >= 400.0;
                   final compactBrand = effW < 490.0;
 
                   return Padding(
@@ -392,15 +401,15 @@ class _DockHeaderBar extends StatelessWidget {
                             ),
                           ),
                         ],
-                        if (showQuickGear) ...[
+                        if (showReposition) ...[
                           const SizedBox(width: 2),
                           FlyoutTarget(
-                            controller: quickSettingsFlyout!,
+                            controller: repositionFlyout!,
                             child: StudioPressable(
-                              key: const ValueKey('dock_quick_settings_btn'),
-                              onPressed: onOpenQuickSettings,
-                              tooltip: 'Quick Dock Settings',
-                              semanticLabel: 'Quick Dock Settings',
+                              key: const ValueKey('dock_reposition_btn'),
+                              onPressed: onOpenReposition,
+                              tooltip: 'Reposition Dock (Top, Bottom, Display)',
+                              semanticLabel: 'Reposition Dock',
                               focusBorderRadius: BorderRadius.circular(2.5),
                               builder: (_, hovered, _, _) => Container(
                                 height: btnH,
@@ -417,12 +426,51 @@ class _DockHeaderBar extends StatelessWidget {
                                   ),
                                 ),
                                 child: Icon(
-                                  FluentIcons.settings,
+                                  FluentIcons.move,
                                   size: 9.5,
                                   color: hovered
                                       ? Colors.white
                                       : AppColors.subtitleText,
                                 ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (showQuickGear) ...[
+                          const SizedBox(width: 2),
+                          StudioPressable(
+                            key: const ValueKey('dock_quick_settings_btn'),
+                            onPressed: onOpenQuickSettings,
+                            tooltip: settingsActive
+                                ? 'Close Visualizer Settings'
+                                : 'Visualizer Settings',
+                            semanticLabel: 'Visualizer Settings',
+                            semanticToggled: settingsActive,
+                            focusBorderRadius: BorderRadius.circular(2.5),
+                            builder: (_, hovered, _, _) => Container(
+                              height: btnH,
+                              width: btnH,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: settingsActive
+                                    ? accentColor.withValues(alpha: 0.24)
+                                    : (hovered
+                                          ? Colors.white.withValues(alpha: 0.08)
+                                          : Colors.transparent),
+                                borderRadius: BorderRadius.circular(2.5),
+                                border: Border.all(
+                                  color: settingsActive
+                                      ? accentColor
+                                      : borderColor,
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Icon(
+                                FluentIcons.settings,
+                                size: 9.5,
+                                color: settingsActive || hovered
+                                    ? Colors.white
+                                    : AppColors.subtitleText,
                               ),
                             ),
                           ),
@@ -714,20 +762,145 @@ class CompactMeterDockShell extends StatefulWidget {
   final Future<void> Function() onExpandStudio;
   final Future<void> Function()? onSwitchToStrip;
   final Future<void> Function()? onMinimizeToTray;
+  final bool? settingsDrawerOpen;
+  final Future<void> Function(bool open)? onToggleSettingsDrawer;
+  final Future<void> Function()? onRepositionTop;
+  final Future<void> Function()? onRepositionBottom;
+  final Future<void> Function(DisplayMonitorInfo monitor)? onMoveToDisplay;
 
   const CompactMeterDockShell({
     super.key,
     required this.onExpandStudio,
     this.onSwitchToStrip,
     this.onMinimizeToTray,
+    this.settingsDrawerOpen,
+    this.onToggleSettingsDrawer,
+    this.onRepositionTop,
+    this.onRepositionBottom,
+    this.onMoveToDisplay,
   });
 
   @override
   State<CompactMeterDockShell> createState() => _CompactMeterDockShellState();
 }
 
+/// Shared Reposition popover helper used by both Pop-Out Docks (anchored to
+/// monitor `rcWork`, zero Windows AppBar desktop lock).
+void _showDockRepositionFlyout(
+  BuildContext context,
+  FlyoutController controller, {
+  Future<void> Function()? onRepositionTop,
+  Future<void> Function()? onRepositionBottom,
+  Future<void> Function(DisplayMonitorInfo monitor)? onMoveToDisplay,
+}) {
+  final dpr = View.of(context).devicePixelRatio;
+  final monitors = Win32MonitorService.enumerateMonitors(fallbackDpr: dpr);
+  final viewportH = MediaQuery.sizeOf(context).height;
+  final maxH = max(84.0, viewportH - 34.0);
+  controller.showFlyout<void>(
+    barrierColor: Colors.transparent,
+    placementMode: FlyoutPlacementMode.bottomRight,
+    builder: (ctx) => FlyoutContent(
+      padding: const EdgeInsets.all(6),
+      constraints: BoxConstraints(maxWidth: 230, maxHeight: maxH),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _repositionItem(
+              key: const ValueKey('reposition_top_btn'),
+              label: 'Position at Top',
+              onTap: () {
+                Navigator.of(ctx).pop();
+                if (onRepositionTop != null) unawaited(onRepositionTop());
+              },
+            ),
+            const SizedBox(height: 3),
+            _repositionItem(
+              key: const ValueKey('reposition_bottom_btn'),
+              label: 'Position at Bottom',
+              onTap: () {
+                Navigator.of(ctx).pop();
+                if (onRepositionBottom != null) unawaited(onRepositionBottom());
+              },
+            ),
+            if (monitors.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Container(height: 1, color: AppColors.divider),
+              const SizedBox(height: 4),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 3),
+                child: Text(
+                  'Move To Display',
+                  style: TextStyle(
+                    fontFamily: 'Consolas',
+                    fontSize: 9.0,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.subtitleText,
+                  ),
+                ),
+              ),
+              for (final mon in monitors) ...[
+                _repositionItem(
+                  key: ValueKey('reposition_display_${mon.index}'),
+                  label: mon.label,
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    if (onMoveToDisplay != null) {
+                      unawaited(onMoveToDisplay(mon));
+                    }
+                  },
+                ),
+                const SizedBox(height: 2),
+              ],
+            ],
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+Widget _repositionItem({
+  Key? key,
+  required String label,
+  required VoidCallback onTap,
+}) {
+  return StudioPressable(
+    key: key,
+    onPressed: onTap,
+    semanticLabel: label,
+    focusBorderRadius: BorderRadius.circular(2.5),
+    builder: (_, hovered, _, focused) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+      decoration: BoxDecoration(
+        color: hovered
+            ? AppColors.accent.withValues(alpha: 0.18)
+            : AppColors.recessedSurface,
+        borderRadius: BorderRadius.circular(2.5),
+        border: Border.all(
+          color: focused || hovered ? AppColors.accent : AppColors.hairline,
+          width: 0.8,
+        ),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontFamily: 'Consolas',
+          fontSize: 9.5,
+          fontWeight: FontWeight.w600,
+          color: AppColors.enabledText,
+        ),
+      ),
+    ),
+  );
+}
+
 class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
-  static const int _maxWaveSlices = 140;
+  static const int _maxWaveSlices = 360;
   static const int _maxSpectrogramHistory = 140;
   static const int _maxLimiterSlices = 150;
 
@@ -746,7 +919,9 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
   double _rmsSlowPower = 0.0;
   Float32List _oscBufL = Float32List(0);
   Float32List _oscBufR = Float32List(0);
-  final FlyoutController _quickSettingsFlyout = FlyoutController();
+  final FlyoutController _repositionFlyout = FlyoutController();
+  final FlyoutController _footerRepositionFlyout = FlyoutController();
+  bool _localDrawerOpen = false;
   SharedStats? _lastStats;
   bool _lastActive = false;
   int _lastTab = -1;
@@ -758,9 +933,33 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
   double _vuVelL = 0.0;
   double _vuVelR = 0.0;
 
+  bool get _drawerOpen => widget.settingsDrawerOpen ?? _localDrawerOpen;
+
+  void _setDrawerOpen(bool open) {
+    if (widget.onToggleSettingsDrawer != null) {
+      unawaited(widget.onToggleSettingsDrawer!(open));
+    } else if (_localDrawerOpen != open) {
+      setState(() => _localDrawerOpen = open);
+    }
+  }
+
+  static int _singleVizModeForCompactTab(int tab) => switch (tab) {
+        0 => 3, // Spectrum
+        2 => 1, // Waveform
+        3 => 2, // Spectrogram
+        4 => 4, // Stereometer
+        5 => 6, // Oscilloscope
+        6 => 0, // VU
+        7 => 9, // Delta
+        8 => 8, // Limiter
+        10 => 5, // Loudness
+        _ => 13, // Meter Bar / 4-Pane
+      };
+
   @override
   void dispose() {
-    _quickSettingsFlyout.dispose();
+    _repositionFlyout.dispose();
+    _footerRepositionFlyout.dispose();
     super.dispose();
   }
 
@@ -881,17 +1080,25 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
       return;
     }
     if (StudioMeterNativeService.instance.metersPaused) return;
+    final double trimDb = prefs.vizDisplayTrimDb.clamp(-12.0, 12.0);
+    final double trimGain =
+        trimDb.abs() < 0.001 ? 1.0 : pow(10.0, trimDb / 20.0).toDouble();
 
     // 0: Spectrum | 3: Spectrogram | 7: Delta Δ
     if (tab == 0 || tab == 3 || tab == 7) {
-      final rel = pow(10.0, -(78.0 * dt) / 20.0).toDouble();
+      final double sm = prefs.spectrumSmoothing.clamp(0.0, 0.95);
+      final double relDb = tab == 0 ? (60.0 * (1.0 - sm * 0.88)) : 78.0;
+      final rel = pow(10.0, -(relDb * dt) / 20.0).toDouble();
       final bands = tab == 0
           ? _channelBands(stats, prefs.spectrumChannel)
           : stats.visualizerBands;
       final secBands = _secondaryChannelBands(stats, prefs.spectrumChannel);
       final pre = stats.preFxBands;
+      // Delta transfer function (tab 7) compares Post-FX vs Pre-FX directly and
+      // must remain invariant under Display Trim.
+      final double bandTrim = tab == 7 ? 1.0 : trimGain;
       for (int i = 0; i < 128; i++) {
-        final raw = i < bands.length ? _safePos(bands[i]) : 0.0;
+        final raw = (i < bands.length ? _safePos(bands[i]) : 0.0) * bandTrim;
         _smoothBands[i] = raw >= _smoothBands[i]
             ? raw
             : max(raw, _smoothBands[i] * rel);
@@ -901,7 +1108,8 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
             : _smoothPeaks[i] * pow(0.90, dt * 30.0).toDouble();
 
         if (tab == 0) {
-          final rawS = i < secBands.length ? _safePos(secBands[i]) : 0.0;
+          final rawS =
+              (i < secBands.length ? _safePos(secBands[i]) : 0.0) * trimGain;
           _smoothSecondaryBands[i] = rawS >= _smoothSecondaryBands[i]
               ? rawS
               : max(rawS, _smoothSecondaryBands[i] * rel);
@@ -942,16 +1150,22 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
       }
     }
 
-    // 2: Waveform (shared WaveSlice.fromStats + Scrolling/Static loop)
+    // 2: Waveform (shared WaveSlice.fromStats + fixed 360-slice ring; speed zooms cleanly in painter)
     if (tab == 2) {
-      final int maxSlices =
-          (_maxWaveSlices / prefs.waveSpeed.clamp(0.25, 3.0)).round().clamp(60, 360);
-      final slice = WaveSlice.fromStats(stats);
+      final slice = WaveSlice.fromStats(
+        stats,
+        trimGain: trimGain,
+        timestampMs: nowMs,
+      );
       if (prefs.waveLoopMode == 'Static') {
-        if (_waveHistory.length > maxSlices) {
-          _waveHistory.removeRange(maxSlices, _waveHistory.length);
+        final int sweepCap = WaveformPainter.visibleSlicesForSpeed(
+          _maxWaveSlices,
+          prefs.waveSpeed,
+        );
+        if (_waveHistory.length > sweepCap) {
+          _waveHistory.removeRange(sweepCap, _waveHistory.length);
         }
-        while (_waveHistory.length < maxSlices) {
+        while (_waveHistory.length < sweepCap) {
           _waveHistory.add(
             const WaveSlice(
               peakL: 0,
@@ -964,12 +1178,12 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
             ),
           );
         }
-        _waveSweepIdx = _waveSweepIdx % maxSlices;
+        _waveSweepIdx = _waveSweepIdx % sweepCap;
         _waveHistory[_waveSweepIdx] = slice;
-        _waveSweepIdx = (_waveSweepIdx + 1) % maxSlices;
+        _waveSweepIdx = (_waveSweepIdx + 1) % sweepCap;
       } else {
         _waveHistory.add(slice);
-        while (_waveHistory.length > maxSlices) {
+        while (_waveHistory.length > _maxWaveSlices) {
           _waveHistory.removeAt(0);
         }
       }
@@ -1063,8 +1277,8 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
 
     // 10: Loudness (true linear power-domain 0.3s Fast / 1.0s Slow RMS)
     if (tab == 10) {
-      final rL = _safePos(stats.outputRmsL);
-      final rR = _safePos(stats.outputRmsR);
+      final double rL = _safePos(stats.outputRmsL) * trimGain;
+      final double rR = _safePos(stats.outputRmsR) * trimGain;
       final double instPower = (rL * rL + rR * rR) * 0.5;
       final double alphaFast = (1.0 - exp(-dt / 0.30)).clamp(0.01, 1.0);
       final double alphaSlow = (1.0 - exp(-dt / 1.00)).clamp(0.005, 1.0);
@@ -1074,14 +1288,22 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
           _rmsFastPower > 1e-10 ? (10.0 * log(_rmsFastPower) / ln10) : -70.0;
       final double rmsSlowDb =
           _rmsSlowPower > 1e-10 ? (10.0 * log(_rmsSlowPower) / ln10) : -70.0;
-      final double sLufs =
+      final double sLufsRaw =
           stats.lufsShortTerm.isFinite ? stats.lufsShortTerm : -70.0;
-      final double mLufs =
+      final double mLufsRaw =
           stats.lufsMomentary.isFinite ? stats.lufsMomentary : -70.0;
+      final double sLufs =
+          sLufsRaw > -69.5 ? (sLufsRaw + trimDb).clamp(-70.0, 12.0) : -70.0;
+      final double mLufs =
+          mLufsRaw > -69.5 ? (mLufsRaw + trimDb).clamp(-70.0, 12.0) : -70.0;
       final double cur = switch (prefs.vizLoudnessMode) {
         'LUFS: Short-Term' => sLufs,
         'RMS: Fast' => rmsFastDb,
         'RMS: Slow' => rmsSlowDb,
+        'RMS +3: Fast' =>
+          rmsFastDb > -69.5 ? (rmsFastDb + 3.0103).clamp(-70.0, 12.0) : -70.0,
+        'RMS +3: Slow' =>
+          rmsSlowDb > -69.5 ? (rmsSlowDb + 3.0103).clamp(-70.0, 12.0) : -70.0,
         _ => mLufs,
       };
       _loudnessHistory.add(cur);
@@ -1091,82 +1313,23 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
     }
   }
 
-  void _openQuickSettingsPopover(BuildContext context, int tab) {
-    final prefs = VisualizerPrefs.instance;
-    final viewportH = MediaQuery.sizeOf(context).height;
-    final maxH = max(72.0, viewportH - 36.0);
-    _quickSettingsFlyout.showFlyout(
-      barrierColor: Colors.transparent,
-      placementMode: FlyoutPlacementMode.bottomRight,
-      builder: (ctx) => FlyoutContent(
-        padding: const EdgeInsets.all(6),
-        constraints: BoxConstraints(maxWidth: 340, maxHeight: maxH),
-        child: SingleChildScrollView(
-          child: Wrap(
-            spacing: 4,
-            runSpacing: 4,
-            children: [
-              _quickChip('Open Recordings', false, () {
-                unawaited(
-                  StudioMeterNativeService.instance.openLastRecordingFolder(
-                    customFolder: prefs.vizRecordingFolder,
-                  ),
-                );
-                Navigator.of(ctx).pop();
-              }),
-              _quickChip('Open Full Settings in Studio', false, () {
-                Navigator.of(ctx).pop();
-                unawaited(widget.onExpandStudio());
-              }),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  static Widget _quickChip(String label, bool active, VoidCallback onTap) {
-    return StudioPressable(
-      onPressed: onTap,
-      semanticLabel: label,
-      semanticSelected: active,
-      focusBorderRadius: BorderRadius.circular(2.5),
-      builder: (_, hovered, _, _) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-        decoration: BoxDecoration(
-          color: active
-              ? AppColors.accent.withValues(alpha: 0.22)
-              : (hovered
-                    ? AppColors.surfaceElevated
-                    : AppColors.recessedSurface),
-          borderRadius: BorderRadius.circular(2.5),
-          border: Border.all(
-            color: active
-                ? AppColors.accent
-                : (hovered ? AppColors.hairlineHover : AppColors.hairline),
-            width: 0.8,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontFamily: 'Consolas',
-            fontSize: 9.5,
-            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-            color: active ? AppColors.accentText : AppColors.enabledText,
-          ),
-        ),
-      ),
-    );
-  }
-
   void _cycleMeterBarPreset() {
     final prefs = VisualizerPrefs.instance;
-    prefs.update(() {
-      prefs.vizMeterBarPreset =
-          (prefs.vizMeterBarPreset + 1) % ModularPresetSpec.presets.length;
-      prefs.vizMeterBarPanes = null;
-    });
+    final next =
+        (prefs.vizMeterBarPreset + 1) % ModularPresetSpec.presets.length;
+    final spec = ModularPresetSpec.byIndex(next);
+    prefs.applyMeterBarPresetDefaults(
+      next,
+      spectrogramPalette: spec.spectrogramPalette,
+      stereoMode: spec.stereoDisplayMode,
+      stereoColor: spec.stereoColorMode,
+      stereoColorStatic: spec.stereoStaticColor,
+      specColorMode: spec.spectrumColorMode,
+      specColorStatic: spec.spectrumStaticColor,
+      specInlineHud: spec.spectrumInlineHud,
+      waveformStyle: spec.waveStyle,
+      oscTraceColor: spec.oscColor,
+    );
   }
 
   @override
@@ -1287,9 +1450,16 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
               onSwitchDock: widget.onSwitchToStrip,
               onExpandStudio: widget.onExpandStudio,
               onMinimizeToTray: widget.onMinimizeToTray,
-              quickSettingsFlyout: _quickSettingsFlyout,
-              onOpenQuickSettings: () =>
-                  _openQuickSettingsPopover(context, tab),
+              settingsActive: _drawerOpen,
+              onOpenQuickSettings: () => _setDrawerOpen(!_drawerOpen),
+              repositionFlyout: _repositionFlyout,
+              onOpenReposition: () => _showDockRepositionFlyout(
+                context,
+                _repositionFlyout,
+                onRepositionTop: widget.onRepositionTop,
+                onRepositionBottom: widget.onRepositionBottom,
+                onMoveToDisplay: widget.onMoveToDisplay,
+              ),
               backgroundColor: AppColors.panelBackground,
               borderColor: AppColors.hairline,
               accentColor: AppColors.accent,
@@ -1299,7 +1469,10 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
               children: [
                 Positioned.fill(
                   child: tab == 9
-                      ? ModularMeterBar(showPresetChip: !headerShowsPreset)
+                      ? ModularMeterBar(
+                          showPresetChip: !headerShowsPreset,
+                          settingsOpen: _drawerOpen,
+                        )
                       : (tab == 1
                             ? const Padding(
                                 padding: EdgeInsets.all(4),
@@ -1328,6 +1501,7 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
               ],
             );
 
+            final double bodyH = max(56.0, constraints.maxHeight - 32.0);
             return Container(
               decoration: BoxDecoration(
                 color: tab == 9 ? activePreset.background : AppColors.meterWell,
@@ -1338,7 +1512,112 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
               child: Column(
                 children: [
                   headerBar,
-                  Expanded(child: meterBody),
+                  if (_drawerOpen)
+                    Expanded(
+                      child: Column(
+                        children: [
+                          SizedBox(
+                            height: min(116.0, max(50.0, bodyH * 0.36)),
+                            child: meterBody,
+                          ),
+                          Expanded(
+                            child: VisualizerSettingsDrawer(
+                              modularMode: tab == 9,
+                              singleVizMode: _singleVizModeForCompactTab(tab),
+                              onClose: () => _setDrawerOpen(false),
+                              trailingFooterAction: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  FlyoutTarget(
+                                    controller: _footerRepositionFlyout,
+                                    child: StudioPressable(
+                                      key: const ValueKey(
+                                        'drawer_reposition_btn',
+                                      ),
+                                      onPressed: () => _showDockRepositionFlyout(
+                                        context,
+                                        _footerRepositionFlyout,
+                                        onRepositionTop: widget.onRepositionTop,
+                                        onRepositionBottom:
+                                            widget.onRepositionBottom,
+                                        onMoveToDisplay: widget.onMoveToDisplay,
+                                      ),
+                                      semanticLabel: 'Reposition Dock',
+                                      focusBorderRadius:
+                                          BorderRadius.circular(2.5),
+                                      builder: (_, hovered, _, _) => Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 3.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: hovered
+                                              ? AppColors.surfaceHover
+                                              : AppColors.surfaceElevated,
+                                          borderRadius:
+                                              BorderRadius.circular(2.5),
+                                          border: Border.all(
+                                            color: AppColors.hairline,
+                                            width: 0.8,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          'Reposition ▾',
+                                          style: TextStyle(
+                                            fontFamily: 'Consolas',
+                                            fontSize: 9.2,
+                                            color: AppColors.enabledText,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  StudioPressable(
+                                    onPressed: () => unawaited(
+                                      StudioMeterNativeService.instance
+                                          .openLastRecordingFolder(
+                                        customFolder: prefs.vizRecordingFolder,
+                                      ),
+                                    ),
+                                    semanticLabel: 'Open Recordings Folder',
+                                    focusBorderRadius:
+                                        BorderRadius.circular(2.5),
+                                    builder: (_, hovered, _, _) => Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 3.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: hovered
+                                            ? AppColors.surfaceHover
+                                            : AppColors.surfaceElevated,
+                                        borderRadius:
+                                            BorderRadius.circular(2.5),
+                                        border: Border.all(
+                                          color: AppColors.hairline,
+                                          width: 0.8,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        'Recordings',
+                                        style: TextStyle(
+                                          fontFamily: 'Consolas',
+                                          fontSize: 9.2,
+                                          color: AppColors.subtitleText,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Expanded(child: meterBody),
                 ],
               ),
             );
@@ -1397,41 +1676,69 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
         final waveStyle = prefs.waveStyle == 'Dual-Lane Stereo'
             ? 'Dual-Lane Spectral'
             : prefs.waveStyle;
-        final maxSlices =
-            (_maxWaveSlices / prefs.waveSpeed.clamp(0.25, 3.0)).round().clamp(60, 360);
-        return CustomPaint(
-          painter: WaveformPainter(
-            history: _waveHistory,
-            maxSlices: maxSlices,
-            style: waveStyle,
-            colorMode: prefs.waveColorMode,
-            staticColor: prefs.waveStaticColor,
-            channel: prefs.waveChannel,
-            loopMode: prefs.waveLoopMode,
-            sweepIndex: _waveSweepIdx,
-            showPeakHistory: prefs.waveShowPeakHistory,
-            leftToRight: leftToRight,
+        return MeterHoverOverlay(
+          kind: MeterHoverKind.waveform,
+          compact: true,
+          waveHistory: _waveHistory,
+          maxWaveSlices: _maxWaveSlices,
+          waveSpeed: prefs.waveSpeed,
+          leftToRight: leftToRight,
+          dualLaneWave: prefs.waveChannel2 != 'Off' &&
+              waveStyle == 'Dual-Lane Spectral',
+          child: CustomPaint(
+            painter: WaveformPainter(
+              history: _waveHistory,
+              maxSlices: _maxWaveSlices,
+              style: waveStyle,
+              colorMode: prefs.waveColorMode,
+              staticColor: prefs.waveStaticColor,
+              channel: prefs.waveChannel,
+              channel1: prefs.waveChannel1,
+              channel2: prefs.waveChannel2,
+              loopMode: prefs.waveLoopMode,
+              sweepIndex: _waveSweepIdx,
+              showPeakHistory: prefs.waveShowPeakHistory,
+              leftToRight: leftToRight,
+              colorMap: prefs.vizColorMap,
+              historyMode: prefs.waveHistoryMode,
+              speed: prefs.waveSpeed,
+            ),
+            size: Size.infinite,
           ),
-          size: Size.infinite,
         );
       case 3:
-        return CustomPaint(
-          painter: SpectrogramPainter(
-            history: _spectrogramHistory,
-            maxHistory: _maxSpectrogramHistory,
-            palette: prefs.vizSpectrogramPalette,
-            scale: prefs.vizSpectrogramScale,
-            mode: prefs.vizSpectrogramMode,
-            orientation: prefs.vizSpectrogramOrientation,
-            loopMode: prefs.vizSpectrogramLoopMode,
-            sweepIndex: _spectrogramSweepIdx,
-            leftToRight: leftToRight,
-            tiltDbPerOct: prefs.vizSpectrogramTilt,
-            showFreqOverlay: prefs.vizSpectrogramFreqOverlay,
-            showPianoOverlay: prefs.vizSpectrogramPianoOverlay,
-            sampleRate: sr,
+        return MeterHoverOverlay(
+          kind: MeterHoverKind.spectrogram,
+          compact: true,
+          fftScale: prefs.vizSpectrogramScale,
+          sampleRate: sr,
+          fftSize: prefs.spectrumFftSize,
+          spectrogramOrientation: prefs.vizSpectrogramOrientation,
+          spectrogramSpeed: prefs.vizSpectrogramSpeed,
+          spectrogramMaxRows: _maxSpectrogramHistory,
+          spectrogramShowFreqOverlay: prefs.vizSpectrogramFreqOverlay,
+          spectrogramShowPianoOverlay: prefs.vizSpectrogramPianoOverlay,
+          leftToRight: leftToRight,
+          child: CustomPaint(
+            painter: SpectrogramPainter(
+              history: _spectrogramHistory,
+              maxHistory: _maxSpectrogramHistory,
+              palette: prefs.vizColorMap,
+              scale: prefs.vizSpectrogramScale,
+              mode: prefs.vizSpectrogramMode,
+              orientation: prefs.vizSpectrogramOrientation,
+              loopMode: prefs.vizSpectrogramLoopMode,
+              sweepIndex: _spectrogramSweepIdx,
+              leftToRight: leftToRight,
+              tiltDbPerOct: prefs.vizSpectrogramTilt,
+              showFreqOverlay: prefs.vizSpectrogramFreqOverlay,
+              showPianoOverlay: prefs.vizSpectrogramPianoOverlay,
+              sampleRate: sr,
+              fade: prefs.vizSpectrogramFade,
+              speed: prefs.vizSpectrogramSpeed,
+            ),
+            size: Size.infinite,
           ),
-          size: Size.infinite,
         );
       case 4:
         return CustomPaint(
@@ -1447,6 +1754,10 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
             corrLow: active && stats.corrLow.isFinite ? stats.corrLow : 0.0,
             corrMid: active && stats.corrMid.isFinite ? stats.corrMid : 0.0,
             corrHigh: active && stats.corrHigh.isFinite ? stats.corrHigh : 0.0,
+            showCorrelation: prefs.stereoCorrelationMode != 'Off',
+            pointSize: prefs.stereoPointSize,
+            normalize: prefs.stereoNormalize,
+            showGuides: prefs.stereoShowGuides,
           ),
           size: Size.infinite,
         );
@@ -1490,6 +1801,7 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
         return CustomPaint(
           painter: VuMeterPainter(
             style: vuStyle,
+            dialStyle: prefs.vuDialStyle,
             colorTheme: prefs.vuColorTheme,
             customColor: prefs.vuCustomColor,
             channel: prefs.vuChannel,
@@ -1560,29 +1872,59 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
       default:
         final bool dualSpec = prefs.spectrumChannel == 'Left / Right' ||
             prefs.spectrumChannel == 'Mid / Side';
-        return CustomPaint(
-          painter: SpectrumPainter(
-            bands: _smoothBands,
-            peaks: _smoothPeaks,
-            secondaryBands: dualSpec ? _smoothSecondaryBands : null,
-            targetCurve: StudioMeterNativeService.instance.targetCurve,
-            style: prefs.spectrumStyle,
-            colorMode: prefs.spectrumColorMode,
-            staticColor: prefs.spectrumColor,
-            drawingMode: prefs.spectrumDrawingMode,
-            fftSize: prefs.spectrumFftSize,
-            fftScale: prefs.spectrumFftScale,
-            showPeakHud: false,
-            showPeakHold: prefs.spectrumShowPeakHold,
-            sampleRate: sr,
-            peakFreqHz: 0.0,
-            peakDb: -96.0,
-            peakNormX: 0.0,
-            peakNote: '--',
-            hasActivePeak: false,
-            showSlopeLine: prefs.spectrumShowSlopeLine,
+        final List<double>? targetCurve =
+            (!prefs.spectrumShowTargetCurve ||
+                    prefs.spectrumTargetTrack == 'None')
+                ? null
+                : (prefs.spectrumTargetTrack == 'Custom File'
+                      ? StudioMeterNativeService.instance.targetCurve
+                      : VizMath.builtInTargetCurve(prefs.spectrumTargetTrack));
+        return MeterHoverOverlay(
+          kind: MeterHoverKind.spectrum,
+          enabled: prefs.spectrumHudMode != 'Off',
+          compact: false,
+          fftScale: prefs.spectrumFftScale,
+          sampleRate: sr,
+          fftSize: prefs.spectrumFftSize,
+          spectrumMinDb: prefs.spectrumMinDb,
+          spectrumMaxDb: prefs.spectrumMaxDb,
+          spectrumPlotTop: 4.0,
+          child: CustomPaint(
+            painter: SpectrumPainter(
+              bands: _smoothBands,
+              peaks: _smoothPeaks,
+              secondaryBands: dualSpec ? _smoothSecondaryBands : null,
+              targetCurve: targetCurve,
+              style: prefs.spectrumStyle,
+              colorMode: prefs.spectrumColorMode,
+              staticColor: prefs.spectrumColor,
+              drawingMode: prefs.spectrumDrawingMode,
+              fftSize: prefs.spectrumFftSize,
+              fftScale: prefs.spectrumFftScale,
+              showPeakHud: false,
+              showPeakHold: prefs.spectrumShowPeakHold,
+              sampleRate: sr,
+              peakFreqHz: 0.0,
+              peakDb: -96.0,
+              peakNormX: 0.0,
+              peakNote: '--',
+              hasActivePeak: false,
+              showSlopeLine: prefs.spectrumShowSlopeLine,
+              tiltDbPerOct: prefs.spectrumTiltDb,
+              minDb: prefs.spectrumMinDb,
+              maxDb: prefs.spectrumMaxDb,
+              colorMap: prefs.vizColorMap,
+              freqLinesMode: prefs.spectrumFreqLinesMode,
+              hudMode: prefs.spectrumHudMode,
+              thresholdEnabled: prefs.spectrumThresholdEnabled,
+              thresholdDb: prefs.spectrumThresholdDb,
+              threshFollowsSlope: prefs.spectrumThreshFollowsSlope,
+              showTargetCurve: prefs.spectrumShowTargetCurve,
+              targetOffsetDb: prefs.spectrumTargetOffsetDb,
+              targetSpreadDb: prefs.spectrumTargetSpreadDb,
+            ),
+            size: Size.infinite,
           ),
-          size: Size.infinite,
         );
     }
   }
@@ -1612,12 +1954,22 @@ class StudioStripDockShell extends StatefulWidget {
   final Future<void> Function() onExpandStudio;
   final Future<void> Function()? onSwitchToCompact;
   final Future<void> Function()? onMinimizeToTray;
+  final bool? settingsDrawerOpen;
+  final Future<void> Function(bool open)? onToggleSettingsDrawer;
+  final Future<void> Function()? onRepositionTop;
+  final Future<void> Function()? onRepositionBottom;
+  final Future<void> Function(DisplayMonitorInfo monitor)? onMoveToDisplay;
 
   const StudioStripDockShell({
     super.key,
     required this.onExpandStudio,
     this.onSwitchToCompact,
     this.onMinimizeToTray,
+    this.settingsDrawerOpen,
+    this.onToggleSettingsDrawer,
+    this.onRepositionTop,
+    this.onRepositionBottom,
+    this.onMoveToDisplay,
   });
 
   @override
@@ -1625,6 +1977,27 @@ class StudioStripDockShell extends StatefulWidget {
 }
 
 class _StudioStripDockShellState extends State<StudioStripDockShell> {
+  final FlyoutController _repositionFlyout = FlyoutController();
+  final FlyoutController _footerRepositionFlyout = FlyoutController();
+  bool _localDrawerOpen = false;
+
+  bool get _drawerOpen => widget.settingsDrawerOpen ?? _localDrawerOpen;
+
+  void _setDrawerOpen(bool open) {
+    if (widget.onToggleSettingsDrawer != null) {
+      unawaited(widget.onToggleSettingsDrawer!(open));
+    } else if (_localDrawerOpen != open) {
+      setState(() => _localDrawerOpen = open);
+    }
+  }
+
+  @override
+  void dispose() {
+    _repositionFlyout.dispose();
+    _footerRepositionFlyout.dispose();
+    super.dispose();
+  }
+
   void _cycleGenre() {
     final prefs = VisualizerPrefs.instance;
     final list = StudioTonalGenre.presets;
@@ -1736,6 +2109,16 @@ class _StudioStripDockShellState extends State<StudioStripDockShell> {
               onSwitchDock: widget.onSwitchToCompact,
               onExpandStudio: widget.onExpandStudio,
               onMinimizeToTray: widget.onMinimizeToTray,
+              settingsActive: _drawerOpen,
+              onOpenQuickSettings: () => _setDrawerOpen(!_drawerOpen),
+              repositionFlyout: _repositionFlyout,
+              onOpenReposition: () => _showDockRepositionFlyout(
+                context,
+                _repositionFlyout,
+                onRepositionTop: widget.onRepositionTop,
+                onRepositionBottom: widget.onRepositionBottom,
+                onMoveToDisplay: widget.onMoveToDisplay,
+              ),
               backgroundColor: const Color(0xFF08090C),
               borderColor: const Color(0xFF23262E),
               accentColor: const Color(0xFF38BDF8),
@@ -1753,6 +2136,7 @@ class _StudioStripDockShellState extends State<StudioStripDockShell> {
               ],
             );
 
+            final double bodyH = max(56.0, constraints.maxHeight - 32.0);
             return Container(
               decoration: BoxDecoration(
                 color: const Color(0xFF000000),
@@ -1761,7 +2145,70 @@ class _StudioStripDockShellState extends State<StudioStripDockShell> {
               child: Column(
                 children: [
                   headerBar,
-                  Expanded(child: stripBody),
+                  if (_drawerOpen)
+                    Expanded(
+                      child: Column(
+                        children: [
+                          SizedBox(
+                            height: min(116.0, max(50.0, bodyH * 0.38)),
+                            child: stripBody,
+                          ),
+                          Expanded(
+                            child: VisualizerSettingsDrawer(
+                              modularMode: false,
+                              singleVizMode: 10,
+                              onClose: () => _setDrawerOpen(false),
+                              trailingFooterAction: FlyoutTarget(
+                                controller: _footerRepositionFlyout,
+                                child: StudioPressable(
+                                  key: const ValueKey(
+                                    'strip_drawer_reposition_btn',
+                                  ),
+                                  onPressed: () => _showDockRepositionFlyout(
+                                    context,
+                                    _footerRepositionFlyout,
+                                    onRepositionTop: widget.onRepositionTop,
+                                    onRepositionBottom:
+                                        widget.onRepositionBottom,
+                                    onMoveToDisplay: widget.onMoveToDisplay,
+                                  ),
+                                  semanticLabel: 'Reposition Dock',
+                                  focusBorderRadius:
+                                      BorderRadius.circular(2.5),
+                                  builder: (_, hovered, _, _) => Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 3.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: hovered
+                                          ? AppColors.surfaceHover
+                                          : AppColors.surfaceElevated,
+                                      borderRadius:
+                                          BorderRadius.circular(2.5),
+                                      border: Border.all(
+                                        color: AppColors.hairline,
+                                        width: 0.8,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      'Reposition ▾',
+                                      style: TextStyle(
+                                        fontFamily: 'Consolas',
+                                        fontSize: 9.2,
+                                        color: AppColors.enabledText,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Expanded(child: stripBody),
                 ],
               ),
             );

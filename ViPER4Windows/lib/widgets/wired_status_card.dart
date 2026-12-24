@@ -208,15 +208,6 @@ class AudioPipelineHeaderBadge extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 6,
-                height: 6,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: active ? AppColors.meterGreen : AppColors.subtitleText,
-                ),
-              ),
-              const SizedBox(width: 6),
               LockedTextWidth(
                 sizerSamples: const ['32b/192.0k · 18,432 kbps'],
                 style: const TextStyle(
@@ -356,6 +347,29 @@ class AudioPipelineCard extends StatelessWidget {
       final dspText = snap.active
           ? '${snap.dspMs.toStringAsFixed(2)} ms / block'
           : 'Idle';
+      final livePeakText = AudioPipelineHeaderBadge.formatLivePeakDbfs(
+        stats,
+        snap.active,
+      );
+      final qFrames = stats.blockFrames > 0
+          ? stats.blockFrames
+          : stats.streamMaxFrames;
+      final String callbackRateText;
+      if (!snap.active) {
+        callbackRateText = 'Idle';
+      } else if (stats.measuredFramesPerSec.isFinite &&
+          stats.measuredFramesPerSec > 1.0) {
+        final fpsKhz = (stats.measuredFramesPerSec / 1000.0).toStringAsFixed(1);
+        if (qFrames > 0) {
+          final cbHz = (stats.measuredFramesPerSec / qFrames)
+              .clamp(0.0, 99999.0);
+          callbackRateText = '${cbHz.toStringAsFixed(1)} Hz (${fpsKhz}k fr/s)';
+        } else {
+          callbackRateText = '${fpsKhz}k fr/s';
+        }
+      } else {
+        callbackRateText = 'Measuring...';
+      }
       final flagsText = formatPipelineFlags(stats, snap.quantumMs);
 
       final statusStyle = TextStyle(
@@ -461,7 +475,24 @@ class AudioPipelineCard extends StatelessWidget {
                 'APO DSP Time',
                 dspText,
                 valueKey: const ValueKey('pipeline_dsp_time_value'),
-                lockSamples: const ['99.99 ms / block', '10.00 ms / block', 'Idle'],
+                lockSamples: const ['999.99 ms / block', '10.00 ms / block', 'Idle'],
+              ),
+              _metricCell(
+                'Live Output Peak',
+                livePeakText,
+                valueKey: const ValueKey('pipeline_live_peak_value'),
+                lockSamples: const ['-80.0 dBFS', '+12.0 dBFS', '-∞ dBFS'],
+              ),
+              _metricCell(
+                'APO Callback Rate',
+                callbackRateText,
+                valueKey: const ValueKey('pipeline_callback_rate_value'),
+                lockSamples: const [
+                  '3000.0 Hz (768.0k fr/s)',
+                  '100.0 Hz (192.0k fr/s)',
+                  'Measuring...',
+                  'Idle',
+                ],
               ),
             ],
           ),

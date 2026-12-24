@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:viper4windows/models/viper_state.dart';
@@ -9,15 +8,14 @@ import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/services/studio_meter_native_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
-import 'package:viper4windows/utils/db_format.dart';
-import 'package:viper4windows/widgets/studio_strip_dock.dart';
-import 'package:viper4windows/widgets/hex_color_picker.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
+import 'package:viper4windows/widgets/meter_hover_overlay.dart';
 import 'package:viper4windows/widgets/modular_meter_bar.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
-import 'package:viper4windows/widgets/studio_slider.dart';
+import 'package:viper4windows/widgets/studio_strip_dock.dart';
 import 'package:viper4windows/widgets/visualizer_painters.dart';
 import 'package:viper4windows/widgets/visualizer_prefs.dart';
+import 'package:viper4windows/widgets/visualizer_settings_drawer.dart';
 
 export 'package:viper4windows/widgets/visualizer_prefs.dart'
     show VisualizerPrefs, VizMath;
@@ -61,15 +59,16 @@ class _VisualizerBarState extends State<VisualizerBar> {
   final VisualizerPrefs _prefs = VisualizerPrefs.instance;
   final StudioMeterNativeService _native = StudioMeterNativeService.instance;
   final FlyoutController _settingsFlyout = FlyoutController();
-  StateSetter? _rebuildSettingsPanel;
+  bool _settingsDrawerOpen = false;
 
   // 8 Color-Coded Precision Frequency Analysis Hold Snapshots [1..8]
   final List<List<double>?> _freqHoldSnapshots = List<List<double>?>.filled(8, null);
-  Offset? _freqHoverPos;
+  final ValueNotifier<Offset?> _freqHoverNotifier = ValueNotifier<Offset?>(null);
 
   // 3-step user-adjustable studio visualizer height (Compact / Studio / Expanded)
   static const List<double> _heights = [136.0, 186.0, 248.0];
   static const double _collapsedHeight = 26.0;
+  static const int _maxWaveSlices = 360;
 
   // --- Real-time smoothed / history buffers ---
   SharedStats? _lastProcessedStats;
@@ -80,7 +79,8 @@ class _VisualizerBarState extends State<VisualizerBar> {
   final List<double> _smoothSecondaryBands = List.filled(128, 0.0);
   final List<double> _smoothPreBands = List.filled(128, 0.0);
   final List<double> _smoothPeaks = List.filled(128, 0.0);
-  Offset? _deltaHoverPos;
+  final ValueNotifier<Offset?> _deltaHoverNotifier = ValueNotifier<Offset?>(null);
+  void Function(Map<String, dynamic>)? _persistHook;
   double _peakFreqHz = 0.0;
   double _peakDb = -96.0;
   double _peakNormX = 0.0;
@@ -131,7 +131,8 @@ class _VisualizerBarState extends State<VisualizerBar> {
   void initState() {
     super.initState();
     final viper = context.read<ViperState>();
-    _prefs.onPersistHook = viper.rememberVisualizerPrefs;
+    _persistHook = viper.rememberVisualizerPrefs;
+    _prefs.onPersistHook = _persistHook;
     _prefs.addListener(_onPrefsChanged);
     _native.addListener(_onPrefsChanged);
     _prefs.ensureLoaded().then((_) {
@@ -142,15 +143,17 @@ class _VisualizerBarState extends State<VisualizerBar> {
   void _onPrefsChanged() {
     if (!mounted) return;
     setState(() {});
-    if (_settingsFlyout.isOpen) {
-      _rebuildSettingsPanel?.call(() {});
-    }
   }
 
   @override
   void dispose() {
+    if (identical(_prefs.onPersistHook, _persistHook)) {
+      _prefs.onPersistHook = null;
+    }
     _prefs.removeListener(_onPrefsChanged);
     _native.removeListener(_onPrefsChanged);
+    _freqHoverNotifier.dispose();
+    _deltaHoverNotifier.dispose();
     _settingsFlyout.dispose();
     super.dispose();
   }
@@ -160,34 +163,33 @@ class _VisualizerBarState extends State<VisualizerBar> {
       _settingsFlyout.close();
       return;
     }
+    if (mounted) setState(() => _settingsDrawerOpen = true);
+    final viewport = MediaQuery.sizeOf(context);
+    final bool isModular = _prefs.vizMode == 13;
+    final double maxW = math.min(isModular ? 1040.0 : 900.0, viewport.width - 24.0);
+    final double maxH = math.min(isModular ? 430.0 : 340.0, viewport.height - 64.0);
     await _settingsFlyout.showFlyout<void>(
       barrierColor: Colors.transparent,
       placementMode: FlyoutPlacementMode.topRight,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setPanelState) {
-          _rebuildSettingsPanel = setPanelState;
-          return _buildSettingsFlyout(ctx, setPanelState);
-        },
+      builder: (ctx) => FlyoutContent(
+        padding: EdgeInsets.zero,
+        color: AppColors.panelBackground,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(3),
+          side: BorderSide(color: AppColors.hairlineHover),
+        ),
+        constraints: BoxConstraints(
+          maxWidth: math.max(320.0, maxW),
+          maxHeight: math.max(180.0, maxH),
+        ),
+        child: VisualizerSettingsDrawer(
+          modularMode: isModular,
+          singleVizMode: _prefs.vizMode,
+          onClose: () => _settingsFlyout.close(),
+        ),
       ),
     );
-    _rebuildSettingsPanel = null;
-  }
-
-  Future<void> _loadTargetCurve() async {
-    try {
-      final result = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['wav', 'mp3', 'flac'],
-      );
-      if (result == null || result.files.single.path == null) return;
-      final path = result.files.single.path!;
-      await _native.loadTargetCurveFromPath(path);
-      if (mounted && _settingsFlyout.isOpen) {
-        _rebuildSettingsPanel?.call(() {});
-      }
-    } catch (e) {
-      debugPrint('Target curve picker failed: $e');
-    }
+    if (mounted) setState(() => _settingsDrawerOpen = false);
   }
 
   /// Select the appropriate 128-band spectrum vector based on active Channel mode.
@@ -546,16 +548,25 @@ class _VisualizerBarState extends State<VisualizerBar> {
       _vuNeedleR = (_vuNeedleR + _vuVelR * dt).clamp(-20.0, 3.0);
     }
 
-    // Waveform scrolling / static sweep slices (full Mid/Side + 0.25x..3.0x speed)
+    // Waveform scrolling / static sweep slices (fixed 360-slice ring; speed zooms smoothly in painter)
     if (_prefs.vizMode == 1) {
-      final int maxWaveSlices =
-          (180 / _prefs.waveSpeed.clamp(0.25, 3.0)).round().clamp(60, 420);
-      final slice = WaveSlice.fromStats(stats);
+      final double trimGain = _prefs.vizDisplayTrimDb.abs() < 0.001
+          ? 1.0
+          : math.pow(10.0, _prefs.vizDisplayTrimDb / 20.0).toDouble();
+      final slice = WaveSlice.fromStats(
+        stats,
+        trimGain: trimGain,
+        timestampMs: nowMs,
+      );
       if (_prefs.waveLoopMode == 'Static') {
-        if (_waveHistory.length > maxWaveSlices) {
-          _waveHistory.removeRange(maxWaveSlices, _waveHistory.length);
+        final int sweepCap = WaveformPainter.visibleSlicesForSpeed(
+          _maxWaveSlices,
+          _prefs.waveSpeed,
+        );
+        if (_waveHistory.length > sweepCap) {
+          _waveHistory.removeRange(sweepCap, _waveHistory.length);
         }
-        while (_waveHistory.length < maxWaveSlices) {
+        while (_waveHistory.length < sweepCap) {
           _waveHistory.add(
             const WaveSlice(
               peakL: 0,
@@ -568,12 +579,12 @@ class _VisualizerBarState extends State<VisualizerBar> {
             ),
           );
         }
-        _waveSweepIdx = _waveSweepIdx % maxWaveSlices;
+        _waveSweepIdx = _waveSweepIdx % sweepCap;
         _waveHistory[_waveSweepIdx] = slice;
-        _waveSweepIdx = (_waveSweepIdx + 1) % maxWaveSlices;
+        _waveSweepIdx = (_waveSweepIdx + 1) % sweepCap;
       } else {
         _waveHistory.add(slice);
-        while (_waveHistory.length > maxWaveSlices) {
+        while (_waveHistory.length > _maxWaveSlices) {
           _waveHistory.removeAt(0);
         }
       }
@@ -601,10 +612,13 @@ class _VisualizerBarState extends State<VisualizerBar> {
       }
     }
 
-    // Loudness rolling history (true linear power-domain 0.3s Fast / 1.0s Slow RMS!)
+    // Loudness rolling history (true linear power-domain 0.3s Fast / 1.0s Slow RMS + AES-17 RMS +3)
     if (_prefs.vizMode == 5) {
-      final rL = _safePos(stats.outputRmsL);
-      final rR = _safePos(stats.outputRmsR);
+      final double trimDb = _prefs.vizDisplayTrimDb.clamp(-12.0, 12.0);
+      final double trimGain =
+          trimDb.abs() < 0.001 ? 1.0 : math.pow(10.0, trimDb / 20.0).toDouble();
+      final rL = _safePos(stats.outputRmsL) * trimGain;
+      final rR = _safePos(stats.outputRmsR) * trimGain;
       final double instPower = (rL * rL + rR * rR) * 0.5;
       final double alphaFast = (1.0 - math.exp(-dt / 0.30)).clamp(0.01, 1.0);
       final double alphaSlow = (1.0 - math.exp(-dt / 1.00)).clamp(0.005, 1.0);
@@ -616,12 +630,20 @@ class _VisualizerBarState extends State<VisualizerBar> {
       final double rmsSlowDb = _loudnessRmsSlowPower > 1e-10
           ? (10.0 * math.log(_loudnessRmsSlowPower) / math.ln10)
           : -70.0;
-      final sLufs = stats.lufsShortTerm.isFinite ? stats.lufsShortTerm : -70.0;
-      final mLufs = stats.lufsMomentary.isFinite ? stats.lufsMomentary : -70.0;
+      final sLufsRaw = stats.lufsShortTerm.isFinite ? stats.lufsShortTerm : -70.0;
+      final mLufsRaw = stats.lufsMomentary.isFinite ? stats.lufsMomentary : -70.0;
+      final sLufs =
+          sLufsRaw > -69.5 ? (sLufsRaw + trimDb).clamp(-70.0, 12.0) : -70.0;
+      final mLufs =
+          mLufsRaw > -69.5 ? (mLufsRaw + trimDb).clamp(-70.0, 12.0) : -70.0;
       final double activeLoudness = switch (_prefs.vizLoudnessMode) {
         'LUFS: Short-Term' => sLufs,
         'RMS: Fast' => rmsFastDb,
         'RMS: Slow' => rmsSlowDb,
+        'RMS +3: Fast' =>
+          rmsFastDb > -69.5 ? (rmsFastDb + 3.0103).clamp(-70.0, 12.0) : -70.0,
+        'RMS +3: Slow' =>
+          rmsSlowDb > -69.5 ? (rmsSlowDb + 3.0103).clamp(-70.0, 12.0) : -70.0,
         _ => mLufs,
       };
       _loudnessHistory.add(activeLoudness);
@@ -674,6 +696,7 @@ class _VisualizerBarState extends State<VisualizerBar> {
         return CustomPaint(
           painter: VuMeterPainter(
             style: _prefs.vuStyle,
+            dialStyle: _prefs.vuDialStyle,
             colorTheme: _prefs.vuColorTheme,
             customColor: _prefs.vuCustomColor,
             channel: _prefs.vuChannel,
@@ -700,41 +723,70 @@ class _VisualizerBarState extends State<VisualizerBar> {
           size: Size.infinite,
         );
       case 1: // Waveform
-        final maxSlices =
-            (180 / _prefs.waveSpeed.clamp(0.25, 3.0)).round().clamp(60, 420);
-        return CustomPaint(
-          painter: WaveformPainter(
-            history: _waveHistory,
-            maxSlices: maxSlices,
-            style: _prefs.waveStyle,
-            colorMode: _prefs.waveColorMode,
-            staticColor: _prefs.waveStaticColor,
-            channel: _prefs.waveChannel,
-            loopMode: _prefs.waveLoopMode,
-            sweepIndex: _waveSweepIdx,
-            showPeakHistory: _prefs.waveShowPeakHistory,
-            leftToRight: _prefs.scrollDirection == 'Left-to-Right',
+        final bool leftToRight = _prefs.scrollDirection == 'Left-to-Right';
+        final bool dualWave = _prefs.waveChannel2 != 'Off' &&
+            (_prefs.waveStyle == 'Dual-Lane Stereo' ||
+                _prefs.waveStyle == 'Dual-Lane Spectral');
+        return MeterHoverOverlay(
+          kind: MeterHoverKind.waveform,
+          waveHistory: _waveHistory,
+          maxWaveSlices: _maxWaveSlices,
+          waveSpeed: _prefs.waveSpeed,
+          leftToRight: leftToRight,
+          dualLaneWave: dualWave,
+          child: CustomPaint(
+            painter: WaveformPainter(
+              history: _waveHistory,
+              maxSlices: _maxWaveSlices,
+              style: _prefs.waveStyle,
+              colorMode: _prefs.waveColorMode,
+              staticColor: _prefs.waveStaticColor,
+              channel: _prefs.waveChannel,
+              channel1: _prefs.waveChannel1,
+              channel2: _prefs.waveChannel2,
+              loopMode: _prefs.waveLoopMode,
+              sweepIndex: _waveSweepIdx,
+              showPeakHistory: _prefs.waveShowPeakHistory,
+              leftToRight: leftToRight,
+              colorMap: _prefs.vizColorMap,
+              historyMode: _prefs.waveHistoryMode,
+              speed: _prefs.waveSpeed,
+            ),
+            size: Size.infinite,
           ),
-          size: Size.infinite,
         );
       case 2: // Spectrogram
-        return CustomPaint(
-          painter: SpectrogramPainter(
-            history: _spectrogramHistory,
-            maxHistory: _maxSpectrogramHistory,
-            palette: _prefs.vizSpectrogramPalette,
-            scale: _prefs.vizSpectrogramScale,
-            mode: _prefs.vizSpectrogramMode,
-            orientation: _prefs.vizSpectrogramOrientation,
-            loopMode: _prefs.vizSpectrogramLoopMode,
-            sweepIndex: _spectrogramSweepIdx,
-            leftToRight: _prefs.scrollDirection == 'Left-to-Right',
-            tiltDbPerOct: _prefs.vizSpectrogramTilt,
-            showFreqOverlay: _prefs.vizSpectrogramFreqOverlay,
-            showPianoOverlay: _prefs.vizSpectrogramPianoOverlay,
-            sampleRate: sampleRate,
+        return MeterHoverOverlay(
+          kind: MeterHoverKind.spectrogram,
+          fftScale: _prefs.vizSpectrogramScale,
+          sampleRate: sampleRate,
+          fftSize: _prefs.spectrumFftSize,
+          spectrogramOrientation: _prefs.vizSpectrogramOrientation,
+          spectrogramSpeed: _prefs.vizSpectrogramSpeed,
+          spectrogramMaxRows: _maxSpectrogramHistory,
+          spectrogramShowFreqOverlay: _prefs.vizSpectrogramFreqOverlay,
+          spectrogramShowPianoOverlay: _prefs.vizSpectrogramPianoOverlay,
+          leftToRight: _prefs.scrollDirection == 'Left-to-Right',
+          child: CustomPaint(
+            painter: SpectrogramPainter(
+              history: _spectrogramHistory,
+              maxHistory: _maxSpectrogramHistory,
+              palette: _prefs.vizColorMap,
+              scale: _prefs.vizSpectrogramScale,
+              mode: _prefs.vizSpectrogramMode,
+              orientation: _prefs.vizSpectrogramOrientation,
+              loopMode: _prefs.vizSpectrogramLoopMode,
+              sweepIndex: _spectrogramSweepIdx,
+              leftToRight: _prefs.scrollDirection == 'Left-to-Right',
+              tiltDbPerOct: _prefs.vizSpectrogramTilt,
+              showFreqOverlay: _prefs.vizSpectrogramFreqOverlay,
+              showPianoOverlay: _prefs.vizSpectrogramPianoOverlay,
+              sampleRate: sampleRate,
+              fade: _prefs.vizSpectrogramFade,
+              speed: _prefs.vizSpectrogramSpeed,
+            ),
+            size: Size.infinite,
           ),
-          size: Size.infinite,
         );
       case 4: // Stereometer
         return CustomPaint(
@@ -750,6 +802,10 @@ class _VisualizerBarState extends State<VisualizerBar> {
             corrLow: active && stats.corrLow.isFinite ? stats.corrLow : 0.0,
             corrMid: active && stats.corrMid.isFinite ? stats.corrMid : 0.0,
             corrHigh: active && stats.corrHigh.isFinite ? stats.corrHigh : 0.0,
+            showCorrelation: _prefs.stereoCorrelationMode != 'Off',
+            pointSize: _prefs.stereoPointSize,
+            normalize: _prefs.stereoNormalize,
+            showGuides: _prefs.stereoShowGuides,
           ),
           size: Size.infinite,
         );
@@ -790,10 +846,10 @@ class _VisualizerBarState extends State<VisualizerBar> {
           ),
           size: Size.infinite,
         );
-      case 7: // Precision Frequency Analysis
+      case 7: // Precision Frequency Analysis (zero-setState hover notifier)
         return MouseRegion(
-          onHover: (e) => setState(() => _freqHoverPos = e.localPosition),
-          onExit: (_) => setState(() => _freqHoverPos = null),
+          onHover: (e) => _freqHoverNotifier.value = e.localPosition,
+          onExit: (_) => _freqHoverNotifier.value = null,
           child: CustomPaint(
             painter: PrecisionFreqAnalysisPainter(
               liveBands: _smoothBands,
@@ -801,7 +857,7 @@ class _VisualizerBarState extends State<VisualizerBar> {
               style: _prefs.vizFreqStyle,
               scale: _prefs.vizFreqScale,
               sampleRate: sampleRate,
-              hoverPos: _freqHoverPos,
+              hoverPosNotifier: _freqHoverNotifier,
               liveColor: const Color(0xFF34D399),
             ),
             size: Size.infinite,
@@ -818,16 +874,16 @@ class _VisualizerBarState extends State<VisualizerBar> {
           ),
           size: Size.infinite,
         );
-      case 9: // #11 Real-Time Transfer Function / Delta Curve (Wet - Dry)
+      case 9: // #11 Real-Time Transfer Function / Delta Curve (Wet - Dry, zero-setState hover)
         return MouseRegion(
-          onHover: (e) => setState(() => _deltaHoverPos = e.localPosition),
-          onExit: (_) => setState(() => _deltaHoverPos = null),
+          onHover: (e) => _deltaHoverNotifier.value = e.localPosition,
+          onExit: (_) => _deltaHoverNotifier.value = null,
           child: CustomPaint(
             painter: DeltaTransferPainter(
               preBands: _smoothPreBands,
               postBands: _smoothBands,
               sampleRate: sampleRate,
-              hoverPos: _deltaHoverPos,
+              hoverPosNotifier: _deltaHoverNotifier,
             ),
             size: Size.infinite,
           ),
@@ -839,30 +895,59 @@ class _VisualizerBarState extends State<VisualizerBar> {
             _prefs.spectrumColorMode == 'Sunset Coral' ||
             _prefs.spectrumColorMode == 'Ocean Ice' ||
             _prefs.spectrumColorMode == 'Slate Frost';
-        return CustomPaint(
-          painter: SpectrumPainter(
-            bands: _smoothBands,
-            peaks: _smoothPeaks,
-            secondaryBands: hasDualLayer ? _smoothSecondaryBands : null,
-            targetCurve: _native.targetCurve,
-            style: _prefs.spectrumStyle,
-            colorMode: _prefs.spectrumColorMode,
-            staticColor: _prefs.spectrumColor,
-            drawingMode: _prefs.spectrumDrawingMode,
-            fftSize: _prefs.spectrumFftSize,
-            fftScale: _prefs.spectrumFftScale,
-            showPeakHud: _prefs.spectrumShowPeakHud,
-            showPeakHold: _prefs.spectrumShowPeakHold,
-            sampleRate: sampleRate,
-            peakFreqHz: _peakFreqHz,
-            peakDb: _peakDb,
-            peakNormX: _peakNormX,
-            peakNote: _peakNote,
-            hasActivePeak: _hasActivePeak,
-            showSlopeLine: _prefs.spectrumShowSlopeLine,
-            inlineHud: _prefs.spectrumInlineHud,
+        final List<double>? targetCurve =
+            (!_prefs.spectrumShowTargetCurve ||
+                    _prefs.spectrumTargetTrack == 'None')
+                ? null
+                : (_prefs.spectrumTargetTrack == 'Custom File'
+                      ? _native.targetCurve
+                      : VizMath.builtInTargetCurve(_prefs.spectrumTargetTrack));
+        return MeterHoverOverlay(
+          kind: MeterHoverKind.spectrum,
+          enabled: _prefs.spectrumHudMode != 'Off',
+          fftScale: _prefs.spectrumFftScale,
+          sampleRate: sampleRate,
+          fftSize: _prefs.spectrumFftSize,
+          spectrumMinDb: _prefs.spectrumMinDb,
+          spectrumMaxDb: _prefs.spectrumMaxDb,
+          spectrumPlotTop: _prefs.spectrumShowPeakHud ? 26.0 : 4.0,
+          child: CustomPaint(
+            painter: SpectrumPainter(
+              bands: _smoothBands,
+              peaks: _smoothPeaks,
+              secondaryBands: hasDualLayer ? _smoothSecondaryBands : null,
+              targetCurve: targetCurve,
+              style: _prefs.spectrumStyle,
+              colorMode: _prefs.spectrumColorMode,
+              staticColor: _prefs.spectrumColor,
+              drawingMode: _prefs.spectrumDrawingMode,
+              fftSize: _prefs.spectrumFftSize,
+              fftScale: _prefs.spectrumFftScale,
+              showPeakHud: _prefs.spectrumShowPeakHud,
+              showPeakHold: _prefs.spectrumShowPeakHold,
+              sampleRate: sampleRate,
+              peakFreqHz: _peakFreqHz,
+              peakDb: _peakDb,
+              peakNormX: _peakNormX,
+              peakNote: _peakNote,
+              hasActivePeak: _hasActivePeak,
+              showSlopeLine: _prefs.spectrumShowSlopeLine,
+              inlineHud: _prefs.spectrumInlineHud,
+              tiltDbPerOct: _prefs.spectrumTiltDb,
+              minDb: _prefs.spectrumMinDb,
+              maxDb: _prefs.spectrumMaxDb,
+              colorMap: _prefs.vizColorMap,
+              freqLinesMode: _prefs.spectrumFreqLinesMode,
+              hudMode: _prefs.spectrumHudMode,
+              thresholdEnabled: _prefs.spectrumThresholdEnabled,
+              thresholdDb: _prefs.spectrumThresholdDb,
+              threshFollowsSlope: _prefs.spectrumThreshFollowsSlope,
+              showTargetCurve: _prefs.spectrumShowTargetCurve,
+              targetOffsetDb: _prefs.spectrumTargetOffsetDb,
+              targetSpreadDb: _prefs.spectrumTargetSpreadDb,
+            ),
+            size: Size.infinite,
           ),
-          size: Size.infinite,
         );
     }
   }
@@ -986,12 +1071,23 @@ class _VisualizerBarState extends State<VisualizerBar> {
                           ModularPresetSpec.byIndex(_prefs.vizMeterBarPreset);
                       return StudioPressable(
                         key: const ValueKey('viz_bar_meter_preset_btn'),
-                        onPressed: () => _prefs.update(() {
-                          _prefs.vizMeterBarPreset =
-                              (_prefs.vizMeterBarPreset + 1) %
+                        onPressed: () {
+                          final next = (_prefs.vizMeterBarPreset + 1) %
                               ModularPresetSpec.presets.length;
-                          _prefs.vizMeterBarPanes = null;
-                        }),
+                          final spec = ModularPresetSpec.byIndex(next);
+                          _prefs.applyMeterBarPresetDefaults(
+                            next,
+                            spectrogramPalette: spec.spectrogramPalette,
+                            stereoMode: spec.stereoDisplayMode,
+                            stereoColor: spec.stereoColorMode,
+                            stereoColorStatic: spec.stereoStaticColor,
+                            specColorMode: spec.spectrumColorMode,
+                            specColorStatic: spec.spectrumStaticColor,
+                            specInlineHud: spec.spectrumInlineHud,
+                            waveformStyle: spec.waveStyle,
+                            oscTraceColor: spec.oscColor,
+                          );
+                        },
                         tooltip:
                             'Meter Bar Preset (${curPreset.name}). Click to cycle presets, right-click any pane to customize',
                         semanticLabel: 'Meter Bar Preset ${curPreset.name}',
@@ -1321,8 +1417,9 @@ class _VisualizerBarState extends State<VisualizerBar> {
                           key: ValueKey('viz_analyzer_canvas'),
                           singlePanel: StudioStripPanel.midSideWave,
                         ),
-                      13 => const ModularMeterBar(
-                          key: ValueKey('viz_analyzer_canvas'),
+                      13 => ModularMeterBar(
+                          key: const ValueKey('viz_analyzer_canvas'),
+                          settingsOpen: _settingsDrawerOpen,
                         ),
                       _ => RepaintBoundary(
                           key: const ValueKey('viz_analyzer_canvas'),
@@ -1574,941 +1671,6 @@ class _VisualizerBarState extends State<VisualizerBar> {
             color: hasSnap ? const Color(0xFF000000) : col,
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildSettingsFlyout(BuildContext ctx, StateSetter setPanel) {
-    final safeIdx = _prefs.vizMode.clamp(0, _modeNames.length - 1);
-    final activeName = _modeNames[safeIdx];
-    return Container(
-      width: 388,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.panelBackground,
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: AppColors.hairlineHover),
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 500),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Text(
-                    '$activeName Settings',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                    ),
-                  ),
-                  const Spacer(),
-                  StudioPressable(
-                    onPressed: () => _settingsFlyout.close(),
-                    semanticLabel: 'Close Settings',
-                    focusBorderRadius: BorderRadius.circular(2),
-                    builder: (_, hovered, _, _) => Padding(
-                      padding: const EdgeInsets.all(3),
-                      child: Icon(
-                        FluentIcons.clear,
-                        size: 11,
-                        color: hovered
-                            ? AppColors.enabledText
-                            : AppColors.subtitleText,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Container(height: 1, color: AppColors.hairline),
-              const SizedBox(height: 10),
-              ..._buildModeSpecificSettings(ctx, setPanel),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  List<Widget> _buildModeSpecificSettings(BuildContext ctx, StateSetter setPanel) {
-    switch (_prefs.vizMode) {
-      case 10: // Studio 6-Panel Mastering Strip
-      case 11: // 4-Band Tonal Balance
-      case 12: // Mid+Side RGB Waveform
-        return [
-          _dropdownRow(
-            'Tonal Genre Target',
-            _prefs.vizStripGenre,
-            const ['EDM', 'Pop', 'Rock', 'Hip-Hop', 'Classical', 'Studio'],
-            (v) => _prefs.update(() => _prefs.vizStripGenre = v),
-            setPanel,
-          ),
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(
-              'Studio 6-Panel Strip streams 6 real-time pure-black meters: Monochrome Spectrogram, Mid+Side RGB Waveform, Short-Term Oscilloscope, 4-Band Tonal Balance, LUFS/PEAK/RMS Card, and XY Imager + Phase/Balance.',
-              style: TextStyle(fontSize: 10.5, color: AppColors.subtitleText),
-            ),
-          ),
-        ];
-      case 3: // Spectrum
-        return [
-          _dropdownRow(
-            'Visual Style',
-            _prefs.spectrumStyle,
-            VisualizerPrefs.spectrumStyles,
-            (v) => _prefs.update(() => _prefs.spectrumStyle = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Color Mode',
-            _prefs.spectrumColorMode,
-            VisualizerPrefs.spectrumColorModes,
-            (v) => _prefs.update(() => _prefs.spectrumColorMode = v),
-            setPanel,
-          ),
-          _hexColorRow(
-            ctx,
-            'FFT Color',
-            _prefs.spectrumColor,
-            (c) => _prefs.update(() {
-              _prefs.spectrumColor = c;
-              _prefs.spectrumColorMode = 'Static HEX';
-            }),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Mode',
-            const ['FFT', 'Color Bars', 'Both'][_prefs.spectrumDrawingMode.clamp(0, 2)],
-            const ['FFT', 'Color Bars', 'Both'],
-            (v) => _prefs.update(() {
-              _prefs.spectrumDrawingMode =
-                  const ['FFT', 'Color Bars', 'Both'].indexOf(v).clamp(0, 2);
-            }),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Channel',
-            VisualizerPrefs.spectrumChannels.contains(_prefs.spectrumChannel)
-                ? _prefs.spectrumChannel
-                : VisualizerPrefs.spectrumChannels.first,
-            VisualizerPrefs.spectrumChannels,
-            (v) => _prefs.update(() => _prefs.spectrumChannel = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Freq Scale',
-            _prefs.spectrumFftScale,
-            const ['Logarithmic', 'Mel', 'Linear'],
-            (v) => _prefs.update(() => _prefs.spectrumFftScale = v),
-            setPanel,
-          ),
-          _resolutionSelectorRow(ctx, setPanel),
-          _sliderRow(
-            'Smoothing',
-            _prefs.spectrumSmoothing,
-            0.0,
-            0.90,
-            '${(_prefs.spectrumSmoothing * 100).round()}%',
-            (v) => _prefs.update(() => _prefs.spectrumSmoothing = v),
-            setPanel,
-          ),
-          _checkRow(
-            'Live Peak Note HUD (dB / Hz / Note)',
-            _prefs.spectrumShowPeakHud,
-            (v) => _prefs.update(() => _prefs.spectrumShowPeakHud = v),
-            setPanel,
-          ),
-          _checkRow(
-            'Subtle Peak Hold Trace',
-            _prefs.spectrumShowPeakHold,
-            (v) => _prefs.update(() => _prefs.spectrumShowPeakHold = v),
-            setPanel,
-          ),
-          _checkRow(
-            'Reference Tilt Slope Guide',
-            _prefs.spectrumShowSlopeLine,
-            (v) => _prefs.update(() => _prefs.spectrumShowSlopeLine = v),
-            setPanel,
-          ),
-          _checkRow(
-            'Inline Peak / Note + Cents HUD',
-            _prefs.spectrumInlineHud,
-            (v) => _prefs.update(() => _prefs.spectrumInlineHud = v),
-            setPanel,
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                child: Button(
-                  onPressed: _native.analyzingTargetCurve ? null : _loadTargetCurve,
-                  child: Text(
-                    _native.analyzingTargetCurve
-                        ? 'Analyzing Audio...'
-                        : (_native.targetCurveName.isEmpty
-                              ? 'Load WAV / MP3 / FLAC Target Curve'
-                              : 'Target: ${_native.targetCurveName}'),
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 10.5),
-                  ),
-                ),
-              ),
-              if (_native.targetCurve != null) ...[
-                const SizedBox(width: 6),
-                IconButton(
-                  icon: const Icon(FluentIcons.clear, size: 11),
-                  onPressed: () {
-                    _native.clearTargetCurve();
-                    setPanel(() {});
-                  },
-                ),
-              ],
-            ],
-          ),
-        ];
-
-      case 4: // Stereometer
-        return [
-          _dropdownRow(
-            'Display Mode',
-            _prefs.stereoDisplayMode,
-            VisualizerPrefs.stereoDisplayModes,
-            (v) => _prefs.update(() => _prefs.stereoDisplayMode = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Color Mode',
-            _prefs.stereoColorMode,
-            VisualizerPrefs.stereoColorModes,
-            (v) => _prefs.update(() => _prefs.stereoColorMode = v),
-            setPanel,
-          ),
-          if (_prefs.stereoColorMode == 'Static')
-            _hexColorRow(
-              ctx,
-              'Dot Color',
-              _prefs.stereoStaticColor,
-              (c) => _prefs.update(() => _prefs.stereoStaticColor = c),
-              setPanel,
-            ),
-          _dropdownRow(
-            'Correlation',
-            _prefs.stereoCorrelationMode,
-            VisualizerPrefs.stereoCorrelationModes,
-            (v) => _prefs.update(() => _prefs.stereoCorrelationMode = v),
-            setPanel,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Multi-Band splits Low (Red), Mid (Green), and High (Blue) via 4th-order Linkwitz-Riley crossovers.',
-            style: TextStyle(fontSize: 10, color: AppColors.disabledText),
-          ),
-        ];
-
-      case 7: // Precision Frequency Analysis
-        return [
-          _dropdownRow(
-            'Plot Style',
-            _prefs.vizFreqStyle,
-            VisualizerPrefs.freqAnalysisStyles,
-            (v) => _prefs.update(() => _prefs.vizFreqStyle = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Scale',
-            _prefs.vizFreqScale,
-            const ['Logarithmic', 'Linear'],
-            (v) => _prefs.update(() => _prefs.vizFreqScale = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Channel',
-            _prefs.vizFreqChannel,
-            const ['L+R', 'Left', 'Right', 'Mid', 'Side'],
-            (v) => _prefs.update(() => _prefs.vizFreqChannel = v),
-            setPanel,
-          ),
-          _resolutionSelectorRow(ctx, setPanel),
-          _sliderRow(
-            'Smoothing',
-            _prefs.spectrumSmoothing,
-            0.0,
-            0.90,
-            '${(_prefs.spectrumSmoothing * 100).round()}%',
-            (v) => _prefs.update(() => _prefs.spectrumSmoothing = v),
-            setPanel,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Click Hold slots [1–8] in the top bar to capture & compare up to 8 color-coded spectrum snapshots. Hover the graph for live Hz / dB / Note readout.',
-            style: TextStyle(fontSize: 10, color: AppColors.disabledText),
-          ),
-        ];
-
-      case 0: // VU / Peak+RMS (Tasks #2, #7, #15)
-        return [
-          _dropdownRow(
-            'Meter Style',
-            _prefs.vuStyle,
-            VisualizerPrefs.vuStyles,
-            (v) => _prefs.update(() => _prefs.vuStyle = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Ballistics',
-            _prefs.vuBallistics,
-            VisualizerPrefs.vuBallisticsOptions,
-            (v) => _prefs.update(() => _prefs.vuBallistics = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Color Theme',
-            _prefs.vuColorTheme,
-            VisualizerPrefs.vuColorThemes,
-            (v) => _prefs.update(() => _prefs.vuColorTheme = v),
-            setPanel,
-          ),
-          if (_prefs.vuColorTheme == 'Custom HEX')
-            _hexColorRow(
-              ctx,
-              'Meter Color',
-              _prefs.vuCustomColor,
-              (c) => _prefs.update(() => _prefs.vuCustomColor = c),
-              setPanel,
-            ),
-          _dropdownRow(
-            'Channel',
-            _prefs.vuChannel,
-            const ['Stereo', 'Left', 'Right', 'Mid', 'Side'],
-            (v) => _prefs.update(() => _prefs.vuChannel = v),
-            setPanel,
-          ),
-          _sliderRow(
-            'Calibration',
-            _prefs.vuCalDb,
-            -20.0,
-            20.0,
-            formatSignedDb(_prefs.vuCalDb),
-            (v) => _prefs.update(() => _prefs.vuCalDb = v),
-            setPanel,
-          ),
-          _checkRow(
-            'Peak Indicator (Yellow LED)',
-            _prefs.vuShowPeakIndicator,
-            (v) => _prefs.update(() => _prefs.vuShowPeakIndicator = v),
-            setPanel,
-          ),
-          if (_prefs.vuShowPeakIndicator)
-            _sliderRow(
-              'Peak Level',
-              _prefs.vuPeakThresholdDb,
-              -24.0,
-              0.0,
-              '${_prefs.vuPeakThresholdDb.toStringAsFixed(1)} dB',
-              (v) => _prefs.update(() => _prefs.vuPeakThresholdDb = v),
-              setPanel,
-            ),
-          _checkRow(
-            'Clip Indicator (Red LED)',
-            _prefs.vuShowClipIndicator,
-            (v) => _prefs.update(() => _prefs.vuShowClipIndicator = v),
-            setPanel,
-          ),
-          if (_prefs.vuShowClipIndicator)
-            _sliderRow(
-              'Clip Level',
-              _prefs.vuClipThresholdDb,
-              -6.0,
-              0.0,
-              '${_prefs.vuClipThresholdDb.toStringAsFixed(1)} dB',
-              (v) => _prefs.update(() => _prefs.vuClipThresholdDb = v),
-              setPanel,
-            ),
-        ];
-
-      case 1: // Waveform
-        return [
-          _dropdownRow(
-            'Visual Style',
-            _prefs.waveStyle,
-            VisualizerPrefs.waveStyles,
-            (v) => _prefs.update(() => _prefs.waveStyle = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Color Mode',
-            _prefs.waveColorMode,
-            VisualizerPrefs.waveColorModes,
-            (v) => _prefs.update(() => _prefs.waveColorMode = v),
-            setPanel,
-          ),
-          if (_prefs.waveColorMode == 'Static' ||
-              _prefs.waveStyle == 'Static HEX' ||
-              _prefs.waveStyle == 'Transient Bars')
-            _hexColorRow(
-              ctx,
-              'Wave Color',
-              _prefs.waveStaticColor,
-              (c) => _prefs.update(() => _prefs.waveStaticColor = c),
-              setPanel,
-            ),
-          _dropdownRow(
-            'Channel',
-            VisualizerPrefs.waveChannels.contains(_prefs.waveChannel)
-                ? _prefs.waveChannel
-                : VisualizerPrefs.waveChannels.first,
-            VisualizerPrefs.waveChannels,
-            (v) => _prefs.update(() => _prefs.waveChannel = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Loop Mode',
-            _prefs.waveLoopMode,
-            const ['Scrolling', 'Static'],
-            (v) => _prefs.update(() {
-              _prefs.waveLoopMode = v;
-              _waveHistory.clear();
-              _waveSweepIdx = 0;
-            }),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Direction',
-            _prefs.scrollDirection,
-            const ['Right-to-Left', 'Left-to-Right'],
-            (v) => _prefs.update(() => _prefs.scrollDirection = v),
-            setPanel,
-          ),
-          _sliderRow(
-            'Scroll Speed',
-            _prefs.waveSpeed,
-            0.25,
-            3.0,
-            '${_prefs.waveSpeed.toStringAsFixed(2)}x',
-            (v) => _prefs.update(() => _prefs.waveSpeed = v),
-            setPanel,
-          ),
-          _checkRow(
-            'Show Peak History',
-            _prefs.waveShowPeakHistory,
-            (v) => _prefs.update(() => _prefs.waveShowPeakHistory = v),
-            setPanel,
-          ),
-        ];
-
-      case 2: // Spectrogram
-        return [
-          _dropdownRow(
-            'Palette',
-            _prefs.vizSpectrogramPalette,
-            VisualizerPrefs.spectrogramPalettes,
-            (v) => _prefs.update(() => _prefs.vizSpectrogramPalette = v),
-            setPanel,
-          ),
-          _resolutionSelectorRow(ctx, setPanel),
-          _dropdownRow(
-            'FFT Scale',
-            _prefs.vizSpectrogramScale,
-            const ['Mel', 'Logarithmic', 'Linear'],
-            (v) => _prefs.update(() => _prefs.vizSpectrogramScale = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Mode',
-            _prefs.vizSpectrogramMode,
-            VisualizerPrefs.spectrogramModes,
-            (v) => _prefs.update(() => _prefs.vizSpectrogramMode = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Orientation',
-            _prefs.vizSpectrogramOrientation,
-            const ['Horizontal', 'Vertical'],
-            (v) => _prefs.update(() => _prefs.vizSpectrogramOrientation = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Loop Mode',
-            _prefs.vizSpectrogramLoopMode,
-            const ['Scrolling', 'Static'],
-            (v) => _prefs.update(() {
-              _prefs.vizSpectrogramLoopMode = v;
-              _spectrogramHistory.clear();
-              _spectrogramSweepIdx = 0;
-            }),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Direction',
-            _prefs.scrollDirection,
-            const ['Right-to-Left', 'Left-to-Right'],
-            (v) => _prefs.update(() => _prefs.scrollDirection = v),
-            setPanel,
-          ),
-          _sliderRow(
-            'Tilt',
-            _prefs.vizSpectrogramTilt,
-            -6.0,
-            6.0,
-            formatSignedDb(_prefs.vizSpectrogramTilt),
-            (v) => _prefs.update(() => _prefs.vizSpectrogramTilt = v),
-            setPanel,
-          ),
-          _checkRow(
-            'Frequency Scale Overlay',
-            _prefs.vizSpectrogramFreqOverlay,
-            (v) => _prefs.update(() => _prefs.vizSpectrogramFreqOverlay = v),
-            setPanel,
-          ),
-          _checkRow(
-            'Piano Key Reference',
-            _prefs.vizSpectrogramPianoOverlay,
-            (v) => _prefs.update(() => _prefs.vizSpectrogramPianoOverlay = v),
-            setPanel,
-          ),
-        ];
-
-      case 5: // Loudness
-        return [
-          _dropdownRow(
-            'Layout Style',
-            _prefs.vizLoudnessStyle,
-            VisualizerPrefs.loudnessStyles,
-            (v) => _prefs.update(() => _prefs.vizLoudnessStyle = v),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Measurement',
-            _prefs.vizLoudnessMode,
-            const [
-              'LUFS: Momentary',
-              'LUFS: Short-Term',
-              'RMS: Fast',
-              'RMS: Slow',
-            ],
-            (v) => _prefs.update(() => _prefs.vizLoudnessMode = v),
-            setPanel,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Powered by real-time ITU-R BS.1770-4 K-weighted loudness & linear power-domain RMS integration.',
-            style: TextStyle(fontSize: 10, color: AppColors.disabledText),
-          ),
-        ];
-
-      case 13: // Modular Meter Bar (5 Studio Presets + Custom Panes)
-        final activePreset =
-            ModularPresetSpec.byIndex(_prefs.vizMeterBarPreset);
-        final activePanes = (_prefs.vizMeterBarPanes != null &&
-                _prefs.vizMeterBarPanes!.length >= 2)
-            ? _prefs.vizMeterBarPanes!
-            : activePreset.panes;
-        return [
-          _dropdownRow(
-            'Strip Preset',
-            activePreset.name,
-            VisualizerPrefs.meterBarPresets,
-            (v) {
-              final idx = VisualizerPrefs.meterBarPresets.indexOf(v);
-              if (idx >= 0) {
-                _prefs.update(() {
-                  _prefs.vizMeterBarPreset = idx;
-                  _prefs.vizMeterBarPanes = null;
-                });
-              }
-            },
-            setPanel,
-          ),
-          const SizedBox(height: 4),
-          for (int i = 0; i < activePanes.length; i++)
-            _dropdownRow(
-              'Pane ${i + 1}',
-              activePanes[i],
-              VisualizerPrefs.modularPaneTypes,
-              (v) {
-                final next = List<String>.of(activePanes);
-                next[i] = v;
-                _prefs.update(() => _prefs.vizMeterBarPanes = next);
-              },
-              setPanel,
-            ),
-          if (_prefs.vizMeterBarPanes != null) ...[
-            const SizedBox(height: 6),
-            Button(
-              onPressed: () {
-                _prefs.update(() => _prefs.vizMeterBarPanes = null);
-                setPanel(() {});
-              },
-              child: Text(
-                'Reset to ${activePreset.name}',
-                style: const TextStyle(fontSize: 10.5),
-              ),
-            ),
-          ],
-          const SizedBox(height: 6),
-          Text(
-            'Tip: Right-click any pane inside the Meter Bar to swap visualizers instantly.',
-            style: TextStyle(fontSize: 10, color: AppColors.disabledText),
-          ),
-        ];
-
-      case 6: // Oscilloscope
-      default:
-        return [
-          _dropdownRow(
-            'Trace Style',
-            _prefs.vizOscStyle,
-            VisualizerPrefs.oscStyles,
-            (v) => _prefs.update(() => _prefs.vizOscStyle = v),
-            setPanel,
-          ),
-          _hexColorRow(
-            ctx,
-            'Trace Color',
-            _prefs.vizOscColor,
-            (c) => _prefs.update(() => _prefs.vizOscColor = c),
-            setPanel,
-          ),
-          _dropdownRow(
-            'Cycle View',
-            _prefs.vizOscCycle,
-            const ['Multi', 'Single'],
-            (v) => _prefs.update(() => _prefs.vizOscCycle = v),
-            setPanel,
-          ),
-          _checkRow(
-            'Follow Pitch (Zero-Cross Lock)',
-            _prefs.vizOscFollowPitch,
-            (v) => _prefs.update(() => _prefs.vizOscFollowPitch = v),
-            setPanel,
-          ),
-        ];
-    }
-  }
-
-  Widget _resolutionSelectorRow(BuildContext ctx, StateSetter setPanel) {
-    final viper = context.read<ViperState>();
-    final sr = viper.apoSampleRate > 0 ? viper.apoSampleRate : 48000;
-    final bool isHiRes = sr >= 192000;
-    final binHz = sr / _prefs.spectrumFftSize;
-    const sizes = [1024, 2048, 4096, 8192, 16384, 32768, 65536];
-    const labels = ['1K', '2K', '4K', '8K', '16K', '32K', '64K'];
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 7),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              SizedBox(
-                width: 84,
-                child: Text(
-                  'Resolution',
-                  style: TextStyle(fontSize: 10.5, color: AppColors.subtitleText),
-                ),
-              ),
-              Expanded(
-                child: Row(
-                  children: [
-                    for (int i = 0; i < sizes.length; i++) ...[
-                      Expanded(
-                        child: Builder(
-                          builder: (_) {
-                            final btnBinHz = sr / sizes[i];
-                            final winMs = (sizes[i] * 1000.0) / sr;
-                            final isHiResRec = isHiRes && sizes[i] == 32768;
-                            final tip = isHiResRec
-                                ? 'FFT ${labels[i]} (${sizes[i]} pts) · ${btnBinHz.toStringAsFixed(1)} Hz/bin · ${winMs.toStringAsFixed(1)} ms window\nRecommended for Hi-Res (>= 192 kHz): matches 8K bass clarity at 48 kHz.'
-                                : 'FFT ${labels[i]} (${sizes[i]} pts) · ${btnBinHz.toStringAsFixed(1)} Hz/bin · ${winMs.toStringAsFixed(1)} ms window';
-                            return StudioPressable(
-                              key: ValueKey('fft_res_${labels[i]}'),
-                              tooltip: tip,
-                              semanticLabel: isHiResRec
-                                  ? 'FFT resolution ${labels[i]} (${sizes[i]} points, recommended for Hi-Res)'
-                                  : 'FFT resolution ${labels[i]} (${sizes[i]} points)',
-                              selected: _prefs.spectrumFftSize == sizes[i],
-                              borderRadius: const BorderRadius.all(Radius.circular(3)),
-                              onPressed: () {
-                                final chosen = sizes[i];
-                                if (_prefs.spectrumFftSize == chosen) return;
-                                _prefs.update(() => _prefs.spectrumFftSize = chosen);
-                                viper.pushParams();
-                                if (mounted && _settingsFlyout.isOpen) {
-                                  setPanel(() {});
-                                }
-                              },
-                              builder: (_, hovered, _, _) => AnimatedContainer(
-                                duration: const Duration(milliseconds: 110),
-                                height: 24,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: _prefs.spectrumFftSize == sizes[i]
-                                      ? AppColors.accent.withValues(alpha: 0.24)
-                                      : (hovered
-                                            ? AppColors.surfaceHover
-                                            : AppColors.recessedSurface),
-                                  borderRadius: BorderRadius.circular(3),
-                                  border: Border.all(
-                                    color: _prefs.spectrumFftSize == sizes[i]
-                                        ? AppColors.accent
-                                        : (isHiResRec
-                                            ? AppColors.accent.withValues(alpha: 0.45)
-                                            : (hovered
-                                                  ? AppColors.hairlineHover
-                                                  : AppColors.hairline)),
-                                    width: 1.0,
-                                  ),
-                                ),
-                                child: Text(
-                                  labels[i],
-                                  softWrap: false,
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                    fontFamily: 'Consolas',
-                                    fontSize: 9.0,
-                                    fontWeight: FontWeight.w600,
-                                    color: _prefs.spectrumFftSize == sizes[i]
-                                        ? AppColors.enabledText
-                                        : AppColors.subtitleText,
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                      if (i < sizes.length - 1) const SizedBox(width: 2.5),
-                    ],
-                  ],
-                ),
-              ),
-            ],
-          ),
-          Padding(
-            padding: const EdgeInsets.only(left: 84, top: 3),
-            child: Text(
-              'FFT ${_prefs.spectrumFftSize} pts  •  ${binHz.toStringAsFixed(1)} Hz/bin @ ${(sr / 1000).toStringAsFixed(1)} kHz${isHiRes ? "  •  HI-RES" : ""}',
-              style: TextStyle(
-                fontFamily: 'Consolas',
-                fontSize: 9.0,
-                color: isHiRes ? AppColors.accentText : AppColors.subtitleText,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _dropdownRow(
-    String label,
-    String current,
-    List<String> options,
-    ValueChanged<String> onSelected,
-    StateSetter setPanel,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 88,
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 10.5, color: AppColors.subtitleText),
-            ),
-          ),
-          Expanded(
-            child: DropDownButton(
-              title: Text(
-                current,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10.5),
-              ),
-              items: [
-                for (final opt in options)
-                  MenuFlyoutItem(
-                    text: Text(opt, style: const TextStyle(fontSize: 10.5)),
-                    onPressed: () {
-                      onSelected(opt);
-                      if (mounted && _settingsFlyout.isOpen) {
-                        setPanel(() {});
-                      }
-                    },
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _hexColorRow(
-    BuildContext ctx,
-    String label,
-    Color color,
-    ValueChanged<Color> onPicked,
-    StateSetter setPanel,
-  ) {
-    final hex = HexColorPickerDialog.colorToHex(color);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 88,
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 10.5, color: AppColors.subtitleText),
-            ),
-          ),
-          Expanded(
-            child: Button(
-              onPressed: () {
-                HexColorPickerDialog.show(
-                  ctx,
-                  initialColor: color,
-                  title: '$label (HEX Picker)',
-                  onSelected: (picked) {
-                    onPicked(picked);
-                    if (mounted && _settingsFlyout.isOpen) {
-                      setPanel(() {});
-                    }
-                  },
-                );
-              },
-              child: Row(
-                children: [
-                  Container(
-                    width: 14,
-                    height: 14,
-                    decoration: BoxDecoration(
-                      color: color,
-                      borderRadius: BorderRadius.circular(3),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.45),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    hex,
-                    style: const TextStyle(
-                      fontFamily: 'Consolas',
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    'Pick HEX',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: AppColors.subtitleText,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _sliderRow(
-    String label,
-    double value,
-    double min,
-    double max,
-    String readout,
-    ValueChanged<double> onChanged,
-    StateSetter setPanel,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 88,
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 10.5, color: AppColors.subtitleText),
-            ),
-          ),
-          Expanded(
-            child: StudioSlider(
-              value: value.clamp(min, max),
-              min: min,
-              max: max,
-              height: 22.0,
-              thumbRadius: 6.0,
-              semanticLabel: label,
-              onChanged: (v) {
-                onChanged(v);
-                if (mounted && _settingsFlyout.isOpen) {
-                  setPanel(() {});
-                }
-              },
-            ),
-          ),
-          const SizedBox(width: 8),
-          SizedBox(
-            width: 56,
-            child: Text(
-              readout,
-              textAlign: TextAlign.right,
-              softWrap: false,
-              maxLines: 1,
-              overflow: TextOverflow.visible,
-              style: const TextStyle(
-                fontFamily: 'Consolas',
-                fontSize: 10.0,
-                fontWeight: FontWeight.w600,
-                color: Colors.white,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _checkRow(
-    String label,
-    bool checked,
-    ValueChanged<bool> onChanged,
-    StateSetter setPanel,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        children: [
-          Checkbox(
-            checked: checked,
-            onChanged: (v) {
-              onChanged(v ?? false);
-              if (mounted && _settingsFlyout.isOpen) {
-                setPanel(() {});
-              }
-            },
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              label,
-              style: const TextStyle(fontSize: 10.5, color: Colors.white),
-            ),
-          ),
-        ],
       ),
     );
   }

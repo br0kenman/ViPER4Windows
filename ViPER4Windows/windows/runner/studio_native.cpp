@@ -213,8 +213,13 @@ bool IsSafeLocalPath(const std::wstring& path) {
   const wchar_t drive = path[0];
   if (!((drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z'))) return false;
   if (path[1] != L':' || (path[2] != L'\\' && path[2] != L'/')) return false;
-  for (wchar_t ch : path) {
+  for (size_t i = 0; i < path.size(); ++i) {
+    const wchar_t ch = path[i];
     if (ch == L'"' || ch < 0x20 || ch == L'|' || ch == L'<' || ch == L'>' || ch == L'*' || ch == L'?') {
+      return false;
+    }
+    // Reject NTFS Alternate Data Streams (any colon after drive letter).
+    if (ch == L':' && i != 1) {
       return false;
     }
   }
@@ -228,6 +233,42 @@ bool IsSafeLocalPath(const std::wstring& path) {
     pos = next + 1;
   }
   return true;
+}
+
+std::wstring NormalizePathForCompare(const std::wstring& path) {
+  std::wstring norm;
+  norm.reserve(path.size());
+  for (wchar_t ch : path) {
+    wchar_t c = (ch == L'/') ? L'\\' : static_cast<wchar_t>(std::towlower(ch));
+    if (c == L'\\' && !norm.empty() && norm.back() == L'\\') continue;
+    norm.push_back(c);
+  }
+  while (norm.size() > 3 && norm.back() == L'\\') {
+    norm.pop_back();
+  }
+  return norm;
+}
+
+bool IsProtectedSystemPath(const std::wstring& path) {
+  const std::wstring norm = NormalizePathForCompare(path);
+  static const wchar_t* const kEnvRoots[] = {
+      L"SystemRoot", L"WINDIR", L"ProgramFiles", L"ProgramFiles(x86)",
+      L"ProgramW6432", L"ProgramData",
+  };
+  for (const wchar_t* varName : kEnvRoots) {
+    wchar_t buf[MAX_PATH * 2] = {};
+    const DWORD len = GetEnvironmentVariableW(varName, buf, static_cast<DWORD>(std::size(buf)));
+    if (len == 0 || len >= std::size(buf)) continue;
+    const std::wstring root = NormalizePathForCompare(std::wstring(buf, len));
+    if (root.size() < 3) continue;
+    if (norm == root) return true;
+    if (norm.size() > root.size() &&
+        norm.compare(0, root.size(), root) == 0 &&
+        norm[root.size()] == L'\\') {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool HasReparsePointInExistingPath(const std::wstring& path) {
@@ -250,7 +291,10 @@ bool HasReparsePointInExistingPath(const std::wstring& path) {
 }
 
 bool EnsureDirectoryTree(const std::wstring& dir) {
-  if (dir.empty() || !IsSafeLocalPath(dir) || HasReparsePointInExistingPath(dir)) return false;
+  if (dir.empty() || !IsSafeLocalPath(dir) || IsProtectedSystemPath(dir) ||
+      HasReparsePointInExistingPath(dir)) {
+    return false;
+  }
   const int res = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
   return res == ERROR_SUCCESS || res == ERROR_ALREADY_EXISTS || res == ERROR_FILE_EXISTS;
 }
@@ -883,6 +927,7 @@ void RegisterStudioNativeChannels(flutter::BinaryMessenger* messenger, HWND hwnd
             return tail == L".wav";
           };
           if (!IsSafeLocalPath(outPathW) || !endsWithWav(outPathW) ||
+              IsProtectedSystemPath(outPathW) ||
               HasReparsePointInExistingPath(outPathW)) {
             result->Error("BAD_ARGS", "Invalid or unsafe WAV outputPath");
             return;
@@ -991,8 +1036,18 @@ void RegisterStudioNativeChannels(flutter::BinaryMessenger* messenger, HWND hwnd
             result->Error("BAD_ARGS", "Missing filePath");
             return;
           }
-          JoinDecodeThread();
           const std::wstring wPath = Utf8ToWide(pathUtf8);
+          if (!IsSafeLocalPath(wPath) || HasReparsePointInExistingPath(wPath)) {
+            result->Error("BAD_ARGS", "Invalid or unsafe audio filePath");
+            return;
+          }
+          const DWORD fAttrs = GetFileAttributesW(wPath.c_str());
+          if (fAttrs == INVALID_FILE_ATTRIBUTES ||
+              (fAttrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+            result->Error("BAD_ARGS", "Target audio path must be a regular local file");
+            return;
+          }
+          JoinDecodeThread();
           auto sharedResult =
               std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(result.release());
 

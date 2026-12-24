@@ -1,6 +1,6 @@
 #define MyAppName "ViPER4Windows"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.1.2"
+  #define MyAppVersion "2.1.3"
 #endif
 #ifndef MyArch
   #define MyArch "x64"

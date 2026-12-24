@@ -67,6 +67,11 @@ class WaveSlice {
   final double sideRms;
   final Color? midColor;
   final Color? sideColor;
+  final int timestampMs;
+  final double histPeakL;
+  final double histPeakR;
+  final double histMid;
+  final double histSide;
 
   const WaveSlice({
     required this.peakL,
@@ -82,19 +87,28 @@ class WaveSlice {
     this.sideRms = 0.0,
     this.midColor,
     this.sideColor,
+    this.timestampMs = 0,
+    this.histPeakL = 0.0,
+    this.histPeakR = 0.0,
+    this.histMid = 0.0,
+    this.histSide = 0.0,
   });
 
   /// Builds a fully-populated [WaveSlice] directly from [SharedStats] with
   /// true correlation-weighted Mid/Side peak & RMS (preventing false anti-phase
   /// Mid inflation) and pink-weighted Mid/Side spectral RGB colors.
-  factory WaveSlice.fromStats(SharedStats stats) {
+  factory WaveSlice.fromStats(
+    SharedStats stats, {
+    double trimGain = 1.0,
+    int timestampMs = 0,
+  }) {
     double safePos(double v) => (v.isFinite && v > 0.0) ? v : 0.0;
     double safeSample(double v) => v.isFinite ? v.clamp(-2.0, 2.0) : 0.0;
 
-    final pkL = safePos(stats.outputPeakL).clamp(0.0, 1.0);
-    final pkR = safePos(stats.outputPeakR).clamp(0.0, 1.0);
-    final rmL = safePos(stats.outputRmsL).clamp(0.0, 1.0);
-    final rmR = safePos(stats.outputRmsR).clamp(0.0, 1.0);
+    final pkL = (safePos(stats.outputPeakL) * trimGain).clamp(0.0, 1.0);
+    final pkR = (safePos(stats.outputPeakR) * trimGain).clamp(0.0, 1.0);
+    final rmL = (safePos(stats.outputRmsL) * trimGain).clamp(0.0, 1.0);
+    final rmR = (safePos(stats.outputRmsR) * trimGain).clamp(0.0, 1.0);
     final eL = safePos(stats.energyLow);
     final eM = safePos(stats.energyMid);
     final eH = safePos(stats.energyHigh);
@@ -106,8 +120,8 @@ class WaveSlice {
     final int sLen = math.min(stats.stereoL.length, stats.stereoR.length);
     if (sLen > 0) {
       for (int i = 0; i < sLen; i++) {
-        final l = safeSample(stats.stereoL[i]);
-        final r = safeSample(stats.stereoR[i]);
+        final l = safeSample(stats.stereoL[i]) * trimGain;
+        final r = safeSample(stats.stereoR[i]) * trimGain;
         final m = (l + r) * 0.5;
         final s = (l - r) * 0.5;
         final ma = m.abs();
@@ -166,6 +180,7 @@ class WaveSlice {
       sideRms: sSq.clamp(0.0, 1.0),
       midColor: midCol,
       sideColor: sideCol,
+      timestampMs: timestampMs,
     );
   }
 }
@@ -206,7 +221,7 @@ class SpectrumPainter extends CustomPainter {
   final List<double> peaks; // 128 peak-hold bands
   final List<double>? secondaryBands; // Optional secondary/Side/peak-veil layer
   final List<double>? targetCurve;
-  final String style; // Precision Fill | Solid Bars | LED Bars | Smooth Line | Mirror Bars
+  final String style; // Precision Fill | Solid Bars | LED Bars | Smooth Line | Mirror Bars | Color Bars | Both
   final String colorMode; // Static HEX | Frost Ice | Spectrum Gradient | Rainbow (20Hz-20kHz) | Sunset Coral | Ocean Ice | Slate Frost
   final Color staticColor; // Default #FFFFFF
   final int drawingMode; // 0: Curve/Fill, 1: Bars, 2: Both
@@ -225,6 +240,18 @@ class SpectrumPainter extends CustomPainter {
   final double slopeDbPerOct;
   final bool inlineHud; // Floating translucent dB | Hz | Note +Cents box inside plot
   final String? inlineHudText;
+  final double tiltDbPerOct; // Real spectral tilt around 1 kHz pivot (-6..+6 dB/oct)
+  final double minDb; // Dynamic vertical bottom dB (default -66)
+  final double maxDb; // Dynamic vertical top dB (default +6)
+  final String colorMap; // Active scientific Color Map for Color Bars / Both
+  final String freqLinesMode; // Off | On | Bright
+  final String hudMode; // Off | Dynamic | Static
+  final bool thresholdEnabled;
+  final double thresholdDb;
+  final bool threshFollowsSlope;
+  final bool showTargetCurve;
+  final double targetOffsetDb;
+  final double targetSpreadDb;
   final int? frameSeq;
 
   const SpectrumPainter({
@@ -251,16 +278,47 @@ class SpectrumPainter extends CustomPainter {
     this.slopeDbPerOct = 3.0,
     this.inlineHud = false,
     this.inlineHudText,
+    this.tiltDbPerOct = 0.0,
+    this.minDb = _defaultMinDb,
+    this.maxDb = _defaultMaxDb,
+    this.colorMap = 'Ultraviolet Magma',
+    this.freqLinesMode = 'On',
+    this.hudMode = 'Dynamic',
+    this.thresholdEnabled = false,
+    this.thresholdDb = -24.0,
+    this.threshFollowsSlope = false,
+    this.showTargetCurve = true,
+    this.targetOffsetDb = 0.0,
+    this.targetSpreadDb = 0.0,
     this.frameSeq,
   });
 
-  static const double _maxDb = 6.0;
-  static const double _minDb = -66.0;
-  static const double _dbSpan = _maxDb - _minDb; // 72 dB
+  static const double _defaultMaxDb = 6.0;
+  static const double _defaultMinDb = -66.0;
 
-  static double dbToY(double db, double top, double height) {
-    final norm = ((_maxDb - db) / _dbSpan).clamp(0.0, 1.0);
+  double get _effMinDb => minDb.isFinite ? minDb : _defaultMinDb;
+  double get _effMaxDb =>
+      (maxDb.isFinite && maxDb > _effMinDb + 12.0) ? maxDb : (_effMinDb + 72.0);
+  double get _effDbSpan => math.max(12.0, _effMaxDb - _effMinDb);
+
+  static double dbToY(
+    double db,
+    double top,
+    double height, {
+    double minDb = _defaultMinDb,
+    double maxDb = _defaultMaxDb,
+  }) {
+    final span = math.max(12.0, maxDb - minDb);
+    final norm = ((maxDb - db) / span).clamp(0.0, 1.0);
     return top + norm * height;
+  }
+
+  double _dbToY(double db, double top, double height) =>
+      dbToY(db, top, height, minDb: _effMinDb, maxDb: _effMaxDb);
+
+  double _tiltAt(double freqHz) {
+    if (tiltDbPerOct.abs() < 1e-4) return 0.0;
+    return tiltDbPerOct * (math.log(freqHz.clamp(20.0, 20000.0) / 1000.0) / math.ln2);
   }
 
   static double freqToNormX(double freq, String scale, double nyquist) {
@@ -360,7 +418,8 @@ class SpectrumPainter extends CustomPainter {
     // so the Peak Note pill glides freely across 20 Hz .. 20 kHz directly above
     // the peak crest: NEVER clamped or stuck on the Visualizer mode tab names!
     const double tabRowHeight = 0.0;
-    final bool topLaneHud = showPeakHud && !inlineHud && !compact;
+    final bool effectiveShowHud = showPeakHud && hudMode != 'Off';
+    final bool topLaneHud = effectiveShowHud && !inlineHud && !compact;
     final double peakLaneHeight = topLaneHud ? 22.0 : 0.0;
     final double hudHeight = tabRowHeight + peakLaneHeight;
     final double plotLeft = compact ? 0.0 : 36.0;
@@ -406,39 +465,58 @@ class SpectrumPainter extends CustomPainter {
       16384 => 384,
       _ => 480,
     };
-    final List<double> curveVals = List<double>.filled(curvePoints, 0.0);
-    final List<double> peakVals = List<double>.filled(curvePoints, 0.0);
-    final List<double>? secVals =
+    final List<double> curveDb = List<double>.filled(curvePoints, _effMinDb);
+    final List<double> peakDbArr = List<double>.filled(curvePoints, _effMinDb);
+    final List<double>? secDb =
         (secondaryBands != null && secondaryBands!.isNotEmpty)
-        ? List<double>.filled(curvePoints, 0.0)
+        ? List<double>.filled(curvePoints, _effMinDb)
         : null;
     for (int i = 0; i < curvePoints; i++) {
       final t = i / (curvePoints - 1);
       final freq = normXToFreq(t, fftScale, nyquist);
-      curveVals[i] = _sampleBandsAtFreq(bands, freq, nyquist);
-      peakVals[i] = _sampleBandsAtFreq(peaks, freq, nyquist);
-      if (secVals != null) {
-        secVals[i] = _sampleBandsAtFreq(secondaryBands!, freq, nyquist);
+      final double tilt = _tiltAt(freq);
+      curveDb[i] = VizMath.ampToDb(_sampleBandsAtFreq(bands, freq, nyquist), floorDb: _effMinDb - 18.0) + tilt;
+      peakDbArr[i] = VizMath.ampToDb(_sampleBandsAtFreq(peaks, freq, nyquist), floorDb: _effMinDb - 18.0) + tilt;
+      if (secDb != null) {
+        secDb[i] = VizMath.ampToDb(_sampleBandsAtFreq(secondaryBands!, freq, nyquist), floorDb: _effMinDb - 18.0) + tilt;
       }
     }
 
     canvas.save();
     canvas.clipRect(Rect.fromLTRB(plotLeft, plotTop, plotRight, plotBottom));
 
+    final bool isColorBarsOnly = style == 'Color Bars';
+    final bool isColorBarsBoth = style == 'Both';
+    if (isColorBarsOnly || isColorBarsBoth) {
+      _paintColorBars(
+        canvas,
+        plotLeft,
+        plotW,
+        plotTop,
+        plotH,
+        nyquist,
+        opacity: isColorBarsOnly ? 0.94 : 0.72,
+      );
+    }
+
     if (showSlopeLine) {
       _paintSlopeGuide(canvas, plotLeft, plotW, plotTop, plotH, nyquist);
     }
 
-    if (targetCurve != null && targetCurve!.isNotEmpty) {
+    if (thresholdEnabled) {
+      _paintThresholdLine(canvas, plotLeft, plotW, plotTop, plotH, nyquist);
+    }
+
+    if (showTargetCurve && targetCurve != null && targetCurve!.isNotEmpty) {
       _paintTargetCurve(canvas, plotLeft, plotW, plotTop, plotH, nyquist);
     }
 
     final bool isPeakVeilMode =
         colorMode == 'Sunset Coral' || colorMode == 'Ocean Ice';
-    if (isPeakVeilMode && secVals != null) {
+    if (!isColorBarsOnly && isPeakVeilMode && secDb != null) {
       _paintSecondaryLayer(
         canvas,
-        secVals,
+        secDb,
         plotLeft,
         plotW,
         plotTop,
@@ -450,13 +528,17 @@ class SpectrumPainter extends CustomPainter {
     final bool isSpecializedBarStyle =
         style == 'LED Bars' || style == 'Mirror Bars';
     final bool drawBars = !compact &&
+        !isColorBarsOnly &&
+        !isColorBarsBoth &&
         (isSpecializedBarStyle ||
             drawingMode == 1 ||
             drawingMode == 2 ||
             (style == 'Solid Bars' && drawingMode != 0));
-    final bool drawCurve = compact ||
-        (!isSpecializedBarStyle &&
-            (drawingMode == 0 || drawingMode == 2));
+    final bool drawCurve = !isColorBarsOnly &&
+        (isColorBarsBoth ||
+            compact ||
+            (!isSpecializedBarStyle &&
+                (drawingMode == 0 || drawingMode == 2)));
 
     if (drawBars && style == 'LED Bars') {
       _paintLedBars(canvas, plotLeft, plotW, plotTop, plotH, nyquist);
@@ -470,19 +552,19 @@ class SpectrumPainter extends CustomPainter {
     if (drawCurve) {
       _paintCurveFill(
         canvas,
-        curveVals,
+        curveDb,
         plotLeft,
         plotW,
         plotTop,
         plotH,
-        fillUnder: style != 'Smooth Line',
+        fillUnder: !isColorBarsBoth && style != 'Smooth Line',
       );
     }
 
-    if (!isPeakVeilMode && secVals != null) {
+    if (!isColorBarsOnly && !isPeakVeilMode && secDb != null) {
       _paintSecondaryLayer(
         canvas,
-        secVals,
+        secDb,
         plotLeft,
         plotW,
         plotTop,
@@ -491,13 +573,13 @@ class SpectrumPainter extends CustomPainter {
       );
     }
 
-    if (showPeakHold) {
-      _paintPeakHoldLine(canvas, peakVals, plotLeft, plotW, plotTop, plotH);
+    if (showPeakHold && !isColorBarsOnly) {
+      _paintPeakHoldLine(canvas, peakDbArr, plotLeft, plotW, plotTop, plotH);
     }
 
     if (topLaneHud && hasActivePeak) {
       final px = plotLeft + peakNormX.clamp(0.0, 1.0) * plotW;
-      final py = dbToY(peakDb, plotTop, plotH);
+      final py = _dbToY(peakDb + _tiltAt(peakFreqHz), plotTop, plotH);
       canvas.drawLine(
         Offset(px, plotTop),
         Offset(px, py),
@@ -517,7 +599,7 @@ class SpectrumPainter extends CustomPainter {
       );
     }
 
-    if (showPeakHud && inlineHud && hasActivePeak) {
+    if (effectiveShowHud && inlineHud && hasActivePeak) {
       _paintInlinePeakHud(canvas, plotLeft, plotW, plotTop, plotH);
     }
 
@@ -535,24 +617,21 @@ class SpectrumPainter extends CustomPainter {
     double plotTop,
     double plotH,
   ) {
-    // 0 dB is ALWAYS rendered first with a crisp brighter line so it is NEVER
-    // dropped or overlapped by +3/+6 dB labels at any height!
-    const List<double> priorityTicks = [
-      0.0,
-      -12.0,
-      -24.0,
-      -36.0,
-      -48.0,
-      -60.0,
-      6.0,
-      -6.0,
-      -18.0,
-    ];
+    // Dynamic dB axis ticks derived from [_effMinDb, _effMaxDb], prioritizing 0 dB.
+    final double step = _effDbSpan <= 42.0 ? 6.0 : (_effDbSpan <= 84.0 ? 12.0 : 18.0);
+    final List<double> priorityTicks = [0.0];
+    for (double d = step; d <= _effMaxDb + 0.1; d += step) {
+      priorityTicks.add(d);
+    }
+    for (double d = -step; d >= _effMinDb - 0.1; d -= step) {
+      priorityTicks.add(d);
+    }
     final List<double> placedYs = [];
     const double minSpacingPx = 15.0;
 
     for (final db in priorityTicks) {
-      final y = dbToY(db, plotTop, plotH);
+      if (db < _effMinDb || db > _effMaxDb) continue;
+      final y = _dbToY(db, plotTop, plotH);
       if (y < plotTop + 2.0 || y > plotTop + plotH - 4.0) continue;
       bool collides = false;
       for (final existing in placedYs) {
@@ -590,7 +669,6 @@ class SpectrumPainter extends CustomPainter {
       tp.paint(canvas, Offset(plotLeft - tp.width - 5.0, y - tp.height * 0.5));
     }
 
-    // Subtle "dB" unit cap in top-left corner of plot margin
     final unitTp = _VizText.cached(
       'dB',
       TextStyle(
@@ -611,6 +689,8 @@ class SpectrumPainter extends CustomPainter {
     double nyquist, {
     bool topLabels = false,
   }) {
+    final bool drawLines = freqLinesMode != 'Off';
+    final bool brightLines = freqLinesMode == 'Bright';
     const List<double> freqs = [
       20,
       30,
@@ -629,16 +709,20 @@ class SpectrumPainter extends CustomPainter {
       if (f > nyquist) continue;
       final x = plotLeft + freqToNormX(f, fftScale, nyquist) * plotW;
       final bool isDecade = f == 100 || f == 1000 || f == 10000;
-      canvas.drawLine(
-        Offset(x, plotTop),
-        Offset(x, plotBottom),
-        Paint()
-          ..color = Colors.white.withValues(
-            alpha: topLabels ? (isDecade ? 0.14 : 0.06) : 0.05,
-          )
-          ..strokeWidth = 0.7,
-      );
+      if (drawLines) {
+        final double lineAlpha = brightLines
+            ? (isDecade ? 0.34 : 0.18)
+            : (topLabels ? (isDecade ? 0.14 : 0.06) : 0.06);
+        canvas.drawLine(
+          Offset(x, plotTop),
+          Offset(x, plotBottom),
+          Paint()
+            ..color = Colors.white.withValues(alpha: lineAlpha)
+            ..strokeWidth = brightLines && isDecade ? 0.95 : 0.7,
+        );
+      }
       if (topLabels && !isDecade) continue;
+      if (topLabels && !drawLines) continue;
       bool collides = false;
       for (final ex in placedXs) {
         if ((ex - x).abs() < (topLabels ? 36.0 : 32.0)) {
@@ -657,7 +741,9 @@ class SpectrumPainter extends CustomPainter {
         TextStyle(
           fontFamily: 'Consolas',
           fontSize: topLabels ? 8.0 : 8.5,
-          color: Colors.white.withValues(alpha: topLabels ? 0.34 : 0.42),
+          color: Colors.white.withValues(
+            alpha: brightLines ? 0.62 : (topLabels ? 0.34 : 0.42),
+          ),
         ),
       );
       if (topLabels) {
@@ -672,6 +758,35 @@ class SpectrumPainter extends CustomPainter {
         final drawX = (x - tp.width * 0.5).clamp(plotLeft, plotLeft + plotW - tp.width);
         tp.paint(canvas, Offset(drawX, plotBottom + 2.5));
       }
+    }
+  }
+
+  /// Full-height Color Map frequency columns (`Color Bars` and `Both` modes).
+  void _paintColorBars(
+    Canvas canvas,
+    double plotLeft,
+    double plotW,
+    double plotTop,
+    double plotH,
+    double nyquist, {
+    required double opacity,
+  }) {
+    final int cols = math.min(128, math.max(32, (plotW / 2.5).floor()));
+    final double colW = plotW / cols;
+    final lut = VizMath.spectrogramColorLut(colorMap);
+    final Paint paint = Paint()..style = PaintingStyle.fill;
+    for (int i = 0; i < cols; i++) {
+      final t = (i + 0.5) / cols;
+      final freq = normXToFreq(t, fftScale, nyquist);
+      final amp = _sampleBandsAtFreq(bands, freq, nyquist);
+      final db = VizMath.ampToDb(amp, floorDb: _effMinDb) + _tiltAt(freq);
+      final norm = ((db - _effMinDb) / _effDbSpan).clamp(0.0, 1.0);
+      final idx = (norm * 255.0).round().clamp(0, 255);
+      paint.color = lut[idx].withValues(alpha: opacity);
+      canvas.drawRect(
+        Rect.fromLTWH(plotLeft + i * colW, plotTop, colW + 0.5, plotH),
+        paint,
+      );
     }
   }
 
@@ -738,8 +853,8 @@ class SpectrumPainter extends CustomPainter {
       final t = (i + 0.5) / barCount;
       final freq = normXToFreq(t, fftScale, nyquist);
       final amp = _sampleBandsAtFreq(bands, freq, nyquist);
-      final db = VizMath.ampToDb(amp, floorDb: _minDb);
-      final y = dbToY(db, plotTop, plotH);
+      final db = VizMath.ampToDb(amp, floorDb: _effMinDb) + _tiltAt(freq);
+      final y = _dbToY(db, plotTop, plotH);
       final h = plotBottom - y;
       if (h <= 0.8) continue;
 
@@ -785,12 +900,16 @@ class SpectrumPainter extends CustomPainter {
     for (int c = 0; c < cols; c++) {
       final t = (c + 0.5) / cols;
       final freq = normXToFreq(t, fftScale, nyquist);
+      final double tilt = _tiltAt(freq);
       final amp = _sampleBandsAtFreq(bands, freq, nyquist);
       final pkAmp = _sampleBandsAtFreq(peaks, freq, nyquist);
-      final norm = ((VizMath.ampToDb(amp, floorDb: _minDb) - _minDb) / _dbSpan)
-          .clamp(0.0, 1.0);
+      final norm =
+          (((VizMath.ampToDb(amp, floorDb: _effMinDb) + tilt) - _effMinDb) /
+                  _effDbSpan)
+              .clamp(0.0, 1.0);
       final pkNorm =
-          ((VizMath.ampToDb(pkAmp, floorDb: _minDb) - _minDb) / _dbSpan)
+          (((VizMath.ampToDb(pkAmp, floorDb: _effMinDb) + tilt) - _effMinDb) /
+                  _effDbSpan)
               .clamp(0.0, 1.0);
 
       final lit = (norm * rows).round().clamp(0, rows);
@@ -843,8 +962,8 @@ class SpectrumPainter extends CustomPainter {
       final t = (i + 0.5) / barCount;
       final freq = normXToFreq(t, fftScale, nyquist);
       final amp = _sampleBandsAtFreq(bands, freq, nyquist);
-      final norm = ((VizMath.ampToDb(amp, floorDb: _minDb) - _minDb) / _dbSpan)
-          .clamp(0.0, 1.0);
+      final db = VizMath.ampToDb(amp, floorDb: _effMinDb) + _tiltAt(freq);
+      final norm = ((db - _effMinDb) / _effDbSpan).clamp(0.0, 1.0);
       final halfH = norm * (plotH * 0.48);
       if (halfH < 0.8) continue;
 
@@ -861,23 +980,22 @@ class SpectrumPainter extends CustomPainter {
 
   void _paintCurveFill(
     Canvas canvas,
-    List<double> curveVals,
+    List<double> curveDb,
     double plotLeft,
     double plotW,
     double plotTop,
     double plotH,
     {required bool fillUnder}
   ) {
-    if (curveVals.length < 2) return;
+    if (curveDb.length < 2) return;
     final double plotBottom = plotTop + plotH;
     final Path strokePath = Path();
     final Path fillPath = Path();
 
-    final List<Offset> pts = List.generate(curveVals.length, (i) {
-      final t = i / (curveVals.length - 1);
+    final List<Offset> pts = List.generate(curveDb.length, (i) {
+      final t = i / (curveDb.length - 1);
       final x = plotLeft + t * plotW;
-      final db = VizMath.ampToDb(curveVals[i], floorDb: _minDb);
-      final y = dbToY(db, plotTop, plotH);
+      final y = _dbToY(curveDb[i], plotTop, plotH);
       return Offset(x, y);
     });
 
@@ -1027,40 +1145,82 @@ class SpectrumPainter extends CustomPainter {
     double plotH,
     double nyquist,
   ) {
-    // Visual reference tilt line across 20 Hz..nyquist (e.g. +3.0 dB/oct guide)
+    // 64-point reference slope polyline accurate on Log, Mel, and Linear scales
     const double anchorHz = 200.0;
     const double anchorDb = -4.0;
-    final double octLow = math.log(20.0 / anchorHz) / math.ln2;
-    final double octHigh = math.log(nyquist / anchorHz) / math.ln2;
-    final double yLow = dbToY(anchorDb + octLow * slopeDbPerOct, plotTop, plotH);
-    final double yHigh = dbToY(anchorDb + octHigh * slopeDbPerOct, plotTop, plotH);
-    canvas.drawLine(
-      Offset(plotLeft, yLow),
-      Offset(plotLeft + plotW, yHigh),
+    final path = Path();
+    for (int i = 0; i < 64; i++) {
+      final t = i / 63.0;
+      final freq = normXToFreq(t, fftScale, nyquist);
+      final double oct = math.log(freq / anchorHz) / math.ln2;
+      final double y = _dbToY(anchorDb + oct * slopeDbPerOct, plotTop, plotH);
+      final double x = plotLeft + t * plotW;
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    canvas.drawPath(
+      path,
       Paint()
         ..color = const Color(0xFFB4C3D6).withValues(alpha: 0.72)
+        ..style = PaintingStyle.stroke
         ..strokeWidth = 1.25,
+    );
+  }
+
+  void _paintThresholdLine(
+    Canvas canvas,
+    double plotLeft,
+    double plotW,
+    double plotTop,
+    double plotH,
+    double nyquist,
+  ) {
+    final path = Path();
+    final double slope = threshFollowsSlope
+        ? (tiltDbPerOct.abs() > 1e-4 ? tiltDbPerOct : slopeDbPerOct)
+        : 0.0;
+    for (int i = 0; i < 64; i++) {
+      final t = i / 63.0;
+      final freq = normXToFreq(t, fftScale, nyquist);
+      final double octFrom1k = math.log(freq / 1000.0) / math.ln2;
+      final double db = thresholdDb + slope * octFrom1k;
+      final double x = plotLeft + t * plotW;
+      final double y = _dbToY(db, plotTop, plotH);
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = const Color(0xFFF59E0B).withValues(alpha: 0.78)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
     );
   }
 
   void _paintSecondaryLayer(
     Canvas canvas,
-    List<double> secVals,
+    List<double> secDb,
     double plotLeft,
     double plotW,
     double plotTop,
     double plotH, {
     required bool veilFill,
   }) {
-    if (secVals.length < 2) return;
+    if (secDb.length < 2) return;
     final double plotBottom = plotTop + plotH;
     final strokePath = Path();
     final fillPath = Path();
-    for (int i = 0; i < secVals.length; i++) {
-      final t = i / (secVals.length - 1);
+    for (int i = 0; i < secDb.length; i++) {
+      final t = i / (secDb.length - 1);
       final x = plotLeft + t * plotW;
-      final db = VizMath.ampToDb(secVals[i], floorDb: _minDb);
-      final y = dbToY(db, plotTop, plotH);
+      final y = _dbToY(secDb[i], plotTop, plotH);
       if (i == 0) {
         strokePath.moveTo(x, y);
         fillPath.moveTo(plotLeft, plotBottom);
@@ -1159,7 +1319,9 @@ class SpectrumPainter extends CustomPainter {
       if (tp.width + 12.0 > plotW) return;
       final double boxW = tp.width + 12.0;
       final double boxH = tp.height + 6.0;
-      final double targetX = plotLeft + peakNormX.clamp(0.15, 0.85) * plotW;
+      final double targetX = hudMode == 'Static'
+          ? (plotLeft + plotW * 0.5)
+          : (plotLeft + peakNormX.clamp(0.15, 0.85) * plotW);
       final double left = (targetX - boxW * 0.5).clamp(
         plotLeft + 4.0,
         math.max(plotLeft + 4.0, plotLeft + plotW - boxW - 4.0),
@@ -1181,19 +1343,18 @@ class SpectrumPainter extends CustomPainter {
 
   void _paintPeakHoldLine(
     Canvas canvas,
-    List<double> peakVals,
+    List<double> peakDbArr,
     double plotLeft,
     double plotW,
     double plotTop,
     double plotH,
   ) {
-    if (peakVals.length < 2) return;
+    if (peakDbArr.length < 2) return;
     final path = Path();
-    for (int i = 0; i < peakVals.length; i++) {
-      final t = i / (peakVals.length - 1);
+    for (int i = 0; i < peakDbArr.length; i++) {
+      final t = i / (peakDbArr.length - 1);
       final x = plotLeft + t * plotW;
-      final db = VizMath.ampToDb(peakVals[i], floorDb: _minDb);
-      final y = dbToY(db, plotTop, plotH);
+      final y = _dbToY(peakDbArr[i], plotTop, plotH);
       if (i == 0) {
         path.moveTo(x, y);
       } else {
@@ -1226,26 +1387,54 @@ class SpectrumPainter extends CustomPainter {
     double nyquist,
   ) {
     final curve = targetCurve!;
-    final path = Path();
+    final centerPath = Path();
+    final bool drawSpread = targetSpreadDb > 0.05;
+    final List<Offset> upperPts = drawSpread ? <Offset>[] : const <Offset>[];
+    final List<Offset> lowerPts = drawSpread ? <Offset>[] : const <Offset>[];
+
     for (int i = 0; i < 128; i++) {
       final t = i / 127.0;
       final freq = normXToFreq(t, fftScale, nyquist);
       final val = _sampleBandsAtFreq(curve, freq, nyquist);
-      final db = VizMath.ampToDb(val, floorDb: _minDb);
+      final db = VizMath.ampToDb(val, floorDb: _effMinDb - 18.0) +
+          _tiltAt(freq) +
+          targetOffsetDb;
       final x = plotLeft + t * plotW;
-      final y = dbToY(db, plotTop, plotH);
+      final y = _dbToY(db, plotTop, plotH);
       if (i == 0) {
-        path.moveTo(x, y);
+        centerPath.moveTo(x, y);
       } else {
-        path.lineTo(x, y);
+        centerPath.lineTo(x, y);
+      }
+      if (drawSpread) {
+        upperPts.add(Offset(x, _dbToY(db + targetSpreadDb, plotTop, plotH)));
+        lowerPts.add(Offset(x, _dbToY(db - targetSpreadDb, plotTop, plotH)));
       }
     }
+
+    if (drawSpread && upperPts.length >= 2) {
+      final corridor = Path()..moveTo(upperPts.first.dx, upperPts.first.dy);
+      for (int i = 1; i < upperPts.length; i++) {
+        corridor.lineTo(upperPts[i].dx, upperPts[i].dy);
+      }
+      for (int i = lowerPts.length - 1; i >= 0; i--) {
+        corridor.lineTo(lowerPts[i].dx, lowerPts[i].dy);
+      }
+      corridor.close();
+      canvas.drawPath(
+        corridor,
+        Paint()
+          ..color = const Color(0xFFF5C542).withValues(alpha: 0.14)
+          ..style = PaintingStyle.fill,
+      );
+    }
+
     canvas.drawPath(
-      path,
+      centerPath,
       Paint()
-        ..color = const Color(0xFFF5C542).withValues(alpha: 0.65)
+        ..color = const Color(0xFFF5C542).withValues(alpha: 0.78)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.2,
+        ..strokeWidth = 1.25,
     );
   }
 
@@ -1359,7 +1548,19 @@ class SpectrumPainter extends CustomPainter {
           inlineHud != old.inlineHud ||
           inlineHudText != old.inlineHudText ||
           showPeakHud != old.showPeakHud ||
-          showPeakHold != old.showPeakHold;
+          showPeakHold != old.showPeakHold ||
+          tiltDbPerOct != old.tiltDbPerOct ||
+          minDb != old.minDb ||
+          maxDb != old.maxDb ||
+          colorMap != old.colorMap ||
+          freqLinesMode != old.freqLinesMode ||
+          hudMode != old.hudMode ||
+          thresholdEnabled != old.thresholdEnabled ||
+          thresholdDb != old.thresholdDb ||
+          threshFollowsSlope != old.threshFollowsSlope ||
+          showTargetCurve != old.showTargetCurve ||
+          targetOffsetDb != old.targetOffsetDb ||
+          targetSpreadDb != old.targetSpreadDb;
     }
     return true;
   }
@@ -1369,9 +1570,9 @@ class SpectrumPainter extends CustomPainter {
 
 class StereometerPainter extends CustomPainter {
   final List<StereoTrailFrame> trail;
-  final String displayMode; // Linear | Scaled | Lissajous
+  final String displayMode; // Scaled - Unipolar | Scaled - Bipolar | Linear - Unipolar | Linear - Bipolar | Lissajous | Linear | Scaled
   final String colorMode; // Static | RGB | Multi-Band
-  final String correlationMode; // Single-Band | Multi-Band
+  final String correlationMode; // Off | Single-Band | Multi-Band
   final Color staticColor;
   final double corrOverall;
   final double corrLow;
@@ -1379,6 +1580,9 @@ class StereometerPainter extends CustomPainter {
   final double corrHigh;
   final bool showCorrelation;
   final bool compact;
+  final double pointSize; // 0.0 = Auto, 1.0..3.5 px
+  final bool normalize;
+  final bool showGuides;
   final int? frameSeq;
 
   const StereometerPainter({
@@ -1393,6 +1597,9 @@ class StereometerPainter extends CustomPainter {
     required this.corrHigh,
     this.showCorrelation = true,
     this.compact = false,
+    this.pointSize = 0.0,
+    this.normalize = false,
+    this.showGuides = true,
     this.frameSeq,
   });
 
@@ -1403,15 +1610,42 @@ class StereometerPainter extends CustomPainter {
   // Shared zero-allocation scratch buffer for Canvas.drawRawPoints (256 samples × 2 coords)
   static Float32List _scratchPts = Float32List(1024);
 
+  String get _canonicalMode {
+    if (displayMode == 'Scaled') return 'Scaled - Unipolar';
+    if (displayMode == 'Linear') return 'Linear - Bipolar';
+    return displayMode;
+  }
+
+  /// Computes frame auto-normalize gain with strict noise gate (> 0.01) and
+  /// max gain ceiling (12.0x) so silence never amplifies noise floor.
+  double _computeNormGain(StereoTrailFrame frame) {
+    if (!normalize) return 1.0;
+    double maxMag = 0.0;
+    final srcL = frame.fullL.isNotEmpty ? frame.fullL : frame.midL;
+    final srcR = frame.fullR.isNotEmpty ? frame.fullR : frame.midR;
+    final n = math.min(srcL.length, srcR.length);
+    for (int i = 0; i < n; i++) {
+      final l = srcL[i];
+      final r = srcR[i];
+      if (!l.isFinite || !r.isFinite) continue;
+      final mag = math.max(l.abs(), r.abs());
+      if (mag > maxMag) maxMag = mag;
+    }
+    if (maxMag <= 0.01) return 1.0;
+    return (0.88 / maxMag).clamp(1.0, 12.0);
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
 
-    final bool drawCorr = showCorrelation && !compact && size.width >= 150.0;
+    final bool drawCorr = showCorrelation &&
+        correlationMode != 'Off' &&
+        size.width >= 150.0;
     final double topPad = compact ? 3.0 : 8.0;
     final double bottomPad = compact ? 3.0 : 10.0;
-    const double corrPanelW = 68.0;
+    final double corrPanelW = compact ? 54.0 : 68.0;
 
     final double viewTop = topPad;
     final double viewH = math.max(24.0, size.height - topPad - bottomPad);
@@ -1431,14 +1665,24 @@ class StereometerPainter extends CustomPainter {
       viewH,
     );
 
-    // Draw vectorscope backdrop grid based on Display Mode
-    if (displayMode == 'Scaled') {
-      _paintScaledGrid(canvas, scopeRect);
-    } else if (displayMode == 'Lissajous') {
-      _paintLissajousGrid(canvas, scopeRect);
-    } else {
-      _paintLinearDiamondGrid(canvas, scopeRect);
+    final mode = _canonicalMode;
+    if (showGuides) {
+      if (mode == 'Scaled - Unipolar') {
+        _paintScaledGrid(canvas, scopeRect);
+      } else if (mode == 'Scaled - Bipolar') {
+        _paintScaledBipolarGrid(canvas, scopeRect);
+      } else if (mode == 'Linear - Unipolar') {
+        _paintLinearUnipolarGrid(canvas, scopeRect);
+      } else if (mode == 'Lissajous') {
+        _paintLissajousGrid(canvas, scopeRect);
+      } else {
+        _paintLinearDiamondGrid(canvas, scopeRect);
+      }
     }
+
+    final double customRadius = pointSize > 0.1
+        ? (pointSize.clamp(1.0, 3.5) * 0.52)
+        : 0.0;
 
     // Draw phosphor stereo sample trail (oldest -> newest) via zero-alloc drawRawPoints
     canvas.save();
@@ -1447,6 +1691,7 @@ class StereometerPainter extends CustomPainter {
       final frame = trail[f];
       final ageRatio = (f + 1) / trail.length; // newest == 1.0
       final alpha = (0.14 + 0.82 * ageRatio * ageRatio).clamp(0.1, 0.96);
+      final double normGain = _computeNormGain(frame);
 
       if (colorMode == 'Multi-Band') {
         _paintPointCloud(
@@ -1455,7 +1700,8 @@ class StereometerPainter extends CustomPainter {
           frame.lowL,
           frame.lowR,
           _lowColor.withValues(alpha: alpha * 0.92),
-          dotRadius: compact ? 1.25 : 1.55,
+          dotRadius: customRadius > 0 ? customRadius : (compact ? 1.25 : 1.55),
+          gain: normGain,
         );
         _paintPointCloud(
           canvas,
@@ -1463,7 +1709,8 @@ class StereometerPainter extends CustomPainter {
           frame.midL,
           frame.midR,
           _midColor.withValues(alpha: alpha * 0.92),
-          dotRadius: compact ? 1.15 : 1.4,
+          dotRadius: customRadius > 0 ? customRadius * 0.92 : (compact ? 1.15 : 1.4),
+          gain: normGain,
         );
         _paintPointCloud(
           canvas,
@@ -1471,7 +1718,8 @@ class StereometerPainter extends CustomPainter {
           frame.highL,
           frame.highR,
           _highColor.withValues(alpha: alpha * 0.92),
-          dotRadius: compact ? 1.05 : 1.25,
+          dotRadius: customRadius > 0 ? customRadius * 0.85 : (compact ? 1.05 : 1.25),
+          gain: normGain,
         );
       } else if (colorMode == 'RGB') {
         final col = _rgbFromEnergy(frame.eLow, frame.eMid, frame.eHigh);
@@ -1481,7 +1729,8 @@ class StereometerPainter extends CustomPainter {
           frame.fullL,
           frame.fullR,
           col.withValues(alpha: alpha),
-          dotRadius: compact ? 1.15 : 1.45,
+          dotRadius: customRadius > 0 ? customRadius : (compact ? 1.15 : 1.45),
+          gain: normGain,
         );
       } else {
         _paintPointCloud(
@@ -1490,13 +1739,13 @@ class StereometerPainter extends CustomPainter {
           frame.fullL,
           frame.fullR,
           staticColor.withValues(alpha: alpha),
-          dotRadius: compact ? 1.15 : 1.45,
+          dotRadius: customRadius > 0 ? customRadius : (compact ? 1.15 : 1.45),
+          gain: normGain,
         );
       }
     }
     canvas.restore();
 
-    // Draw right-side Correlation Meter (+1 / 0 / -1) when space permits
     if (drawCorr) {
       _paintCorrelationMeter(canvas, corrRect);
     }
@@ -1517,17 +1766,18 @@ class StereometerPainter extends CustomPainter {
     return Color.fromARGB(255, r, g, b);
   }
 
-  Offset _mapSample(double rawL, double rawR, Rect rect) {
-    final l = rawL.isFinite ? rawL.clamp(-2.0, 2.0) : 0.0;
-    final r = rawR.isFinite ? rawR.clamp(-2.0, 2.0) : 0.0;
+  Offset _mapSample(double rawL, double rawR, Rect rect, {double gain = 1.0}) {
+    final l = rawL.isFinite ? (rawL * gain).clamp(-2.0, 2.0) : 0.0;
+    final r = rawR.isFinite ? (rawR * gain).clamp(-2.0, 2.0) : 0.0;
     const double invSqrt2 = 0.70710678;
-    if (displayMode == 'Scaled') {
+    final mode = _canonicalMode;
+    if (mode == 'Scaled - Unipolar') {
       // Half-circle fan: Mono (+C) straight up, Left (-45°), Right (+45°), Anti-phase (±90°)
       final mid = (l + r) * invSqrt2;
       final side = (r - l) * invSqrt2;
       final mag = math.sqrt(mid * mid + side * side);
       final boosted = math.log(1.0 + mag * 18.0) / math.log(19.0);
-      final angle = math.atan2(side, mid.abs()); // -pi/2 .. +pi/2
+      final angle = math.atan2(side, mid.abs());
       final radius = math.min(rect.width * 0.48, rect.height * (compact ? 0.94 : 0.88));
       final cx = rect.center.dx;
       final cy = rect.bottom - (compact ? 3.0 : 10.0);
@@ -1536,25 +1786,45 @@ class StereometerPainter extends CustomPainter {
         cy - math.cos(angle) * boosted * radius,
       );
     }
-    if (displayMode == 'Lissajous') {
-      // Classic unrotated Cartesian XY Lissajous (X = Left, Y = Right; Mono = +45° diagonal)
-      final radius = math.min(rect.width, rect.height) * (compact ? 0.47 : 0.45);
-      final cx = rect.center.dx;
-      final cy = rect.center.dy;
+    if (mode == 'Scaled - Bipolar') {
+      // Full 360-degree log-scaled polar vectorscope
+      final mid = (l + r) * invSqrt2;
+      final side = (r - l) * invSqrt2;
+      final mag = math.sqrt(mid * mid + side * side);
+      final boosted = math.log(1.0 + mag * 18.0) / math.log(19.0);
+      final angle = math.atan2(side, mid);
+      final radius = math.min(rect.width, rect.height) * (compact ? 0.47 : 0.46);
       return Offset(
-        cx + l.clamp(-1.05, 1.05) * radius,
-        cy - r.clamp(-1.05, 1.05) * radius,
+        rect.center.dx + math.sin(angle) * boosted * radius,
+        rect.center.dy - math.cos(angle) * boosted * radius,
       );
     }
-    // Linear (1:1 rotated diamond goniometer)
+    if (mode == 'Linear - Unipolar') {
+      // Upper half-diamond fan (linear magnitude, folded positive mid)
+      final radius = math.min(rect.width * 0.48, rect.height * (compact ? 0.94 : 0.88));
+      final cx = rect.center.dx;
+      final cy = rect.bottom - (compact ? 3.0 : 10.0);
+      final x = (r - l) * invSqrt2;
+      final y = ((l + r) * invSqrt2).abs();
+      return Offset(
+        cx + x.clamp(-1.05, 1.05) * radius,
+        cy - y.clamp(0.0, 1.05) * radius,
+      );
+    }
+    if (mode == 'Lissajous') {
+      final radius = math.min(rect.width, rect.height) * (compact ? 0.47 : 0.45);
+      return Offset(
+        rect.center.dx + l.clamp(-1.05, 1.05) * radius,
+        rect.center.dy - r.clamp(-1.05, 1.05) * radius,
+      );
+    }
+    // Linear - Bipolar (1:1 rotated diamond goniometer)
     final radius = math.min(rect.width, rect.height) * (compact ? 0.48 : 0.47);
-    final cx = rect.center.dx;
-    final cy = rect.center.dy;
     final x = (r - l) * invSqrt2;
     final y = (l + r) * invSqrt2;
     return Offset(
-      cx + x.clamp(-1.05, 1.05) * radius,
-      cy - y.clamp(-1.05, 1.05) * radius,
+      rect.center.dx + x.clamp(-1.05, 1.05) * radius,
+      rect.center.dy - y.clamp(-1.05, 1.05) * radius,
     );
   }
 
@@ -1565,6 +1835,7 @@ class StereometerPainter extends CustomPainter {
     List<double> right,
     Color color, {
     required double dotRadius,
+    double gain = 1.0,
   }) {
     final int n = math.min(left.length, right.length);
     if (n == 0) return;
@@ -1577,7 +1848,7 @@ class StereometerPainter extends CustomPainter {
       final l = left[i];
       final r = right[i];
       if (!l.isFinite || !r.isFinite) continue;
-      final pt = _mapSample(l, r, rect);
+      final pt = _mapSample(l, r, rect, gain: gain);
       if (!pt.dx.isFinite || !pt.dy.isFinite) continue;
       final idx = validCount * 2;
       _scratchPts[idx] = pt.dx;
@@ -1586,7 +1857,7 @@ class StereometerPainter extends CustomPainter {
     }
     if (validCount == 0) return;
 
-    if (displayMode == 'Lissajous' && !compact) {
+    if (_canonicalMode == 'Lissajous' && !compact) {
       final path = Path();
       for (int i = 0; i < validCount; i++) {
         final px = _scratchPts[i * 2];
@@ -1607,22 +1878,72 @@ class StereometerPainter extends CustomPainter {
     }
 
     final pointsView = Float32List.sublistView(_scratchPts, 0, validCount * 2);
-    // Subtle 2-pass batched dot glow for RGB / Multi-Band (zero MaskFilter.blur cost!)
     if (colorMode == 'Multi-Band' || colorMode == 'RGB') {
       canvas.drawRawPoints(
         ui.PointMode.points,
         pointsView,
         Paint()
           ..color = color.withValues(alpha: (color.a * 0.26).clamp(0.0, 0.32))
-          ..strokeWidth = (dotRadius * 3.6).clamp(2.4, 6.4)
+          ..strokeWidth = (dotRadius * 3.6).clamp(2.4, 7.2)
           ..strokeCap = StrokeCap.round,
       );
     }
     final Paint dotPaint = Paint()
       ..color = color
-      ..strokeWidth = (dotRadius * 2.0).clamp(1.2, 4.0)
+      ..strokeWidth = (dotRadius * 2.0).clamp(1.2, 4.4)
       ..strokeCap = StrokeCap.round;
     canvas.drawRawPoints(ui.PointMode.points, pointsView, dotPaint);
+  }
+
+  void _paintScaledBipolarGrid(Canvas canvas, Rect rect) {
+    final radius = math.min(rect.width, rect.height) * (compact ? 0.47 : 0.46);
+    final cx = rect.center.dx;
+    final cy = rect.center.dy;
+    final gridPaint = Paint()
+      ..color = Colors.white.withValues(alpha: compact ? 0.22 : 0.10)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = compact ? 1.0 : 0.8;
+    for (final s in const [0.33, 0.66, 1.0]) {
+      canvas.drawCircle(Offset(cx, cy), radius * s, gridPaint);
+    }
+    canvas.drawLine(Offset(cx, cy - radius), Offset(cx, cy + radius), gridPaint);
+    canvas.drawLine(Offset(cx - radius, cy), Offset(cx + radius, cy), gridPaint);
+    final d = radius * 0.7071;
+    canvas.drawLine(Offset(cx - d, cy - d), Offset(cx + d, cy + d), gridPaint);
+    canvas.drawLine(Offset(cx + d, cy - d), Offset(cx - d, cy + d), gridPaint);
+    if (!compact) {
+      _drawAxisTag(canvas, 'L', Offset(cx - d - 10, cy - d - 8));
+      _drawAxisTag(canvas, 'R', Offset(cx + d + 3, cy - d - 8));
+      _drawAxisTag(canvas, 'M', Offset(cx - 4, cy - radius - 11));
+    }
+  }
+
+  void _paintLinearUnipolarGrid(Canvas canvas, Rect rect) {
+    final radius = math.min(rect.width * 0.48, rect.height * (compact ? 0.94 : 0.88));
+    final cx = rect.center.dx;
+    final cy = rect.bottom - (compact ? 3.0 : 10.0);
+    final gridPaint = Paint()
+      ..color = Colors.white.withValues(alpha: compact ? 0.22 : 0.10)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = compact ? 1.0 : 0.8;
+    for (final s in const [0.33, 0.66, 1.0]) {
+      final r = radius * s;
+      final path = Path()
+        ..moveTo(cx - r, cy)
+        ..lineTo(cx, cy - r)
+        ..lineTo(cx + r, cy);
+      canvas.drawPath(path, gridPaint);
+    }
+    canvas.drawLine(Offset(cx - radius, cy), Offset(cx + radius, cy), gridPaint);
+    canvas.drawLine(Offset(cx, cy), Offset(cx, cy - radius), gridPaint);
+    final d = radius * 0.5;
+    canvas.drawLine(Offset(cx, cy), Offset(cx - d, cy - d), gridPaint);
+    canvas.drawLine(Offset(cx, cy), Offset(cx + d, cy - d), gridPaint);
+    if (!compact) {
+      _drawAxisTag(canvas, 'L', Offset(cx - d - 12, cy - d - 10));
+      _drawAxisTag(canvas, 'C', Offset(cx - 3.5, cy - radius - 11));
+      _drawAxisTag(canvas, 'R', Offset(cx + d + 4, cy - d - 10));
+    }
   }
 
   void _paintLinearDiamondGrid(Canvas canvas, Rect rect) {
@@ -1859,7 +2180,10 @@ class StereometerPainter extends CustomPainter {
           correlationMode != old.correlationMode ||
           staticColor != old.staticColor ||
           showCorrelation != old.showCorrelation ||
-          compact != old.compact;
+          compact != old.compact ||
+          pointSize != old.pointSize ||
+          normalize != old.normalize ||
+          showGuides != old.showGuides;
     }
     return true;
   }
@@ -1884,6 +2208,9 @@ class AnalogVuDialGeometry {
     required this.labelRadius,
     required this.dialBottom,
   });
+
+  Offset pointAt(double angle, double r) =>
+      Offset(pivot.dx + math.cos(angle) * r, pivot.dy + math.sin(angle) * r);
 }
 
 /// Computed geometry for the Flat Architectural VU Needle meter guaranteeing
@@ -1924,7 +2251,7 @@ class VuMeterPainter extends CustomPainter {
   final String style; // Broadcast Level Meter | Peak + RMS | Peak + RMS Pill | Flat Architectural VU | Cream Analog VU | Analog VU Needle | Studio LED
   final String colorTheme; // Studio Cyan | Frost Ice | Broadcast | Custom HEX
   final Color customColor;
-  final String channel; // Stereo | Left | Right | Mid | Side
+  final String channel; // Stereo | Left | Right | Mid | Side | LRmax
   final double calDb;
   final double peakL;
   final double peakR;
@@ -1947,6 +2274,8 @@ class VuMeterPainter extends CustomPainter {
   final bool compact;
   final Color? pillBgColor;
   final Color? wellBgColor;
+  final String dialStyle; // Style 1 (Flat) | Style 2 (Curved Arc + Channel Badge)
+  final double? overrideNeedleDb;
   final int? frameSeq;
 
   const VuMeterPainter({
@@ -1976,6 +2305,8 @@ class VuMeterPainter extends CustomPainter {
     this.compact = false,
     this.pillBgColor,
     this.wellBgColor,
+    this.dialStyle = 'Style 1',
+    this.overrideNeedleDb,
     this.frameSeq,
   });
 
@@ -2091,7 +2422,11 @@ class VuMeterPainter extends CustomPainter {
     if (style == 'Broadcast Level Meter') {
       _paintBroadcastLevelMeter(canvas, size);
     } else if (style == 'Flat Architectural VU') {
-      _paintFlatArchitecturalVu(canvas, size);
+      if (dialStyle == 'Style 2') {
+        _paintCurvedStudioVu(canvas, size);
+      } else {
+        _paintFlatArchitecturalVu(canvas, size);
+      }
     } else if (style == 'Peak + RMS Pill' || (compact && style == 'Peak + RMS')) {
       _paintCompactPeakRmsPill(canvas, size);
     } else if (style == 'Cream Analog VU') {
@@ -2102,6 +2437,208 @@ class VuMeterPainter extends CustomPainter {
       _paintStudioLed(canvas, size);
     } else {
       _paintPeakRmsMeter(canvas, size);
+    }
+  }
+
+  double _resolvedSingleNeedleDb() {
+    if (overrideNeedleDb != null && overrideNeedleDb!.isFinite) {
+      return overrideNeedleDb!.clamp(-20.0, 3.0);
+    }
+    return switch (channel) {
+      'Left' => needleDbL,
+      'Right' => needleDbR,
+      'LRmax' => math.max(needleDbL, needleDbR),
+      _ => (needleDbL + needleDbR) * 0.5,
+    };
+  }
+
+  String _channelShortBadge() {
+    return switch (channel) {
+      'Left' => 'L',
+      'Right' => 'R',
+      'Mid' => 'M',
+      'Side' => 'S',
+      'LRmax' => 'LR',
+      _ => 'M',
+    };
+  }
+
+  /// Studio Curved Arc VU Needle (Style 2):
+  /// Curved pale-ice arc (-20..0 VU) + vivid crimson overload arc (0..+3 VU),
+  /// calibrated radiating ticks, sweeping orange needle bounded strictly by
+  /// [computeAnalogDialGeometry], centered channel badge (M/L/R/S/LR), and
+  /// configurable Peak/Clip LEDs.
+  void _paintCurvedStudioVu(Canvas canvas, Size size) {
+    if (backgroundColor != null) {
+      canvas.drawRect(Offset.zero & size, Paint()..color = backgroundColor!);
+    }
+    final bool dual = !singleDial && channel == 'Stereo' && size.width >= 320.0;
+    final int count = dual ? 2 : 1;
+    const double gap = 10.0;
+    final double dialW = (size.width - (count - 1) * gap) / count;
+
+    const Color iceCol = Color(0xFFB4C3D6);
+    const Color redCol = Color(0xFFFF261B);
+
+    for (int d = 0; d < count; d++) {
+      final Rect box = Rect.fromLTWH(d * (dialW + gap), 0, dialW, size.height);
+      final g = computeAnalogDialGeometry(box);
+      if (g.radius < 12.0) continue;
+
+      canvas.save();
+      canvas.clipRect(box);
+
+      final double zeroAngle = vuDbToAngle(0.0);
+      final double arcThick = (g.radius * 0.045).clamp(2.2, 4.5);
+      final Rect arcRect = Rect.fromCircle(center: g.pivot, radius: g.radius);
+
+      canvas.drawArc(
+        arcRect,
+        _analogStartAngle,
+        zeroAngle - _analogStartAngle,
+        false,
+        Paint()
+          ..color = iceCol
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = arcThick
+          ..strokeCap = StrokeCap.butt,
+      );
+      canvas.drawArc(
+        arcRect,
+        zeroAngle,
+        _analogEndAngle - zeroAngle,
+        false,
+        Paint()
+          ..color = redCol
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = arcThick * 1.15
+          ..strokeCap = StrokeCap.butt,
+      );
+
+      const ticks = [
+        (-20.0, '20'),
+        (-10.0, '10'),
+        (-7.0, '7'),
+        (-5.0, '5'),
+        (-3.0, '3'),
+        (-2.0, '2'),
+        (-1.0, '1'),
+        (0.0, '0'),
+        (1.0, '1'),
+        (2.0, '2'),
+        (3.0, '3'),
+      ];
+      final bool showAll = g.inner.width >= 150.0;
+      final bool showSparse = g.inner.width >= 82.0;
+
+      for (final (vu, label) in ticks) {
+        final angle = vuDbToAngle(vu);
+        final bool isOver = vu > 0.0;
+        final double tickInnerR = g.radius - (g.radius * 0.09).clamp(3.0, 8.0);
+        final double tickOuterR = g.radius + (g.radius * 0.03).clamp(1.5, 4.0);
+        final p1 = g.pointAt(angle, tickInnerR);
+        final p2 = g.pointAt(angle, tickOuterR);
+        canvas.drawLine(
+          p1,
+          p2,
+          Paint()
+            ..color = isOver ? redCol : iceCol
+            ..strokeWidth = (vu == 0.0 || vu == -20.0 || vu == 3.0) ? 2.0 : 1.3,
+        );
+
+        final bool drawLabel = showAll ||
+            (showSparse && (vu == -20.0 || vu == -10.0 || vu == -3.0 || vu == 0.0 || vu == 3.0));
+        if (drawLabel) {
+          final lp = g.pointAt(angle, g.labelRadius - 2.0);
+          final tp = _VizText.cached(
+            label,
+            TextStyle(
+              fontFamily: 'Consolas',
+              fontSize: g.inner.height < 85.0 ? 7.5 : 8.8,
+              fontWeight: FontWeight.w700,
+              color: isOver ? redCol : iceCol,
+            ),
+          );
+          final lx = (lp.dx - tp.width * 0.5)
+              .clamp(g.inner.left, math.max(g.inner.left, g.inner.right - tp.width))
+              .toDouble();
+          final ly = (lp.dy - tp.height * 0.5)
+              .clamp(g.inner.top, math.max(g.inner.top, g.inner.bottom - tp.height))
+              .toDouble();
+          tp.paint(canvas, Offset(lx, ly));
+        }
+      }
+
+      // Centered channel indicator tag (M / L / R / S / LR) below arc
+      if (g.inner.height >= 54.0) {
+        final tag = dual ? (d == 0 ? 'L' : 'R') : _channelShortBadge();
+        final tp = _VizText.cached(
+          tag,
+          TextStyle(
+            fontFamily: 'Consolas',
+            fontSize: g.inner.height < 85.0 ? 9.5 : 11.5,
+            fontWeight: FontWeight.w800,
+            color: iceCol.withValues(alpha: 0.72),
+          ),
+        );
+        tp.paint(
+          canvas,
+          Offset(
+            g.inner.center.dx - tp.width * 0.5,
+            math.min(g.inner.bottom - tp.height - 2.0, g.dialBottom - tp.height - 4.0),
+          ),
+        );
+      }
+
+      final double db = dual ? (d == 0 ? needleDbL : needleDbR) : _resolvedSingleNeedleDb();
+      final double nAngle = vuDbToAngle(db);
+      final Offset tip = g.pointAt(nAngle, g.radius + 1.5);
+      final Offset base = g.pointAt(nAngle, math.max(4.0, g.radius * 0.25));
+      canvas.drawLine(
+        base + const Offset(1.5, 0),
+        tip + const Offset(1.5, 0),
+        Paint()
+          ..color = Colors.black.withValues(alpha: 0.35)
+          ..strokeWidth = 3.0
+          ..strokeCap = StrokeCap.round,
+      );
+      canvas.drawLine(
+        base,
+        tip,
+        Paint()
+          ..color = const Color(0xFFFF7F00)
+          ..strokeWidth = 2.4
+          ..strokeCap = StrokeCap.round,
+      );
+
+      // Peak & Clip LED indicators (bottom-right)
+      if ((showPeakIndicator || showClipIndicator) && g.inner.width >= 96.0) {
+        final bool isPeak = dual
+            ? (d == 0 ? peakWarnL : peakWarnR)
+            : (channel == 'Right' ? peakWarnR : (channel == 'Left' ? peakWarnL : (peakWarnL || peakWarnR)));
+        final bool isClip = dual
+            ? (d == 0 ? clipL : clipR)
+            : (channel == 'Right' ? clipR : (channel == 'Left' ? clipL : (clipL || clipR)));
+        double rx = g.inner.right - 6.0;
+        final double ly = g.inner.bottom - 7.0;
+        if (showClipIndicator) {
+          canvas.drawCircle(
+            Offset(rx - 3.0, ly),
+            2.8,
+            Paint()..color = isClip ? redCol : const Color(0xFF3A1A1A),
+          );
+          rx -= 10.0;
+        }
+        if (showPeakIndicator) {
+          canvas.drawCircle(
+            Offset(rx - 3.0, ly),
+            2.8,
+            Paint()..color = isPeak ? const Color(0xFFFACC15) : const Color(0xFF3A3418),
+          );
+        }
+      }
+
+      canvas.restore();
     }
   }
 
@@ -2254,9 +2791,7 @@ class VuMeterPainter extends CustomPainter {
       // Bold sweeping orange needle (average L+R in singleDial mode, or per-channel in dual mode)
       final double db = dual
           ? (d == 0 ? needleDbL : needleDbR)
-          : (channel == 'Right'
-                ? needleDbR
-                : (channel == 'Left' ? needleDbL : (needleDbL + needleDbR) * 0.5));
+          : _resolvedSingleNeedleDb();
       final Offset tip = g.needleTipForDb(db);
       canvas.drawLine(
         g.pivot + const Offset(1.5, 0),
@@ -2276,7 +2811,7 @@ class VuMeterPainter extends CustomPainter {
       );
 
       // Peak (Yellow) & Clip (Red) LED Indicators (bottom-right, avoiding +3 numeral)
-      if (!compact && (showPeakIndicator || showClipIndicator) && g.inner.width >= 96.0) {
+      if ((showPeakIndicator || showClipIndicator) && g.inner.width >= 104.0) {
         final bool isPeak = dual
             ? (d == 0 ? peakWarnL : peakWarnR)
             : (channel == 'Right' ? peakWarnR : (channel == 'Left' ? peakWarnL : (peakWarnL || peakWarnR)));
@@ -2691,11 +3226,26 @@ class VuMeterPainter extends CustomPainter {
     if (stereo) {
       drawChannelBar(barsTop, 'L', peakL, rmsL, peakHoldL, clipL);
       drawChannelBar(barsTop + rowH + rowGap, 'R', peakR, rmsR, peakHoldR, clipR);
-    } else {
-      final isRight = channel == 'Right';
+    } else if (channel == 'LRmax') {
       drawChannelBar(
         barsTop + (totalBarsH - rowH) * 0.5,
-        isRight ? 'R' : 'L',
+        'LR',
+        math.max(peakL, peakR),
+        math.max(rmsL, rmsR),
+        math.max(peakHoldL, peakHoldR),
+        clipL || clipR,
+      );
+    } else {
+      final isRight = channel == 'Right';
+      final chLbl = switch (channel) {
+        'Right' => 'R',
+        'Mid' => 'M',
+        'Side' => 'S',
+        _ => 'L',
+      };
+      drawChannelBar(
+        barsTop + (totalBarsH - rowH) * 0.5,
+        chLbl,
         isRight ? peakR : peakL,
         isRight ? rmsR : rmsL,
         isRight ? peakHoldR : peakHoldL,
@@ -2852,15 +3402,30 @@ class VuMeterPainter extends CustomPainter {
     if (stereo) {
       drawChannelColumn(0, 'L', peakDbL, rmsDbL, holdDbL, clipL);
       drawChannelColumn(1, 'R', peakDbR, rmsDbR, holdDbR, clipR);
+    } else if (channel == 'LRmax') {
+      drawChannelColumn(
+        0,
+        'LR',
+        math.max(peakDbL, peakDbR),
+        math.max(rmsDbL, rmsDbR),
+        math.max(holdDbL, holdDbR),
+        clipL || clipR,
+      );
     } else if (channel == 'Right') {
       drawChannelColumn(0, 'R', peakDbR, rmsDbR, holdDbR, clipR);
     } else {
-      drawChannelColumn(0, channel.substring(0, 1), peakDbL, rmsDbL, holdDbL, clipL);
+      drawChannelColumn(0, _channelShortBadge(), peakDbL, rmsDbL, holdDbL, clipL);
     }
 
     // Floating Digital Readout Card (RMS + PEAK + CLIP)
-    final double avgRmsDb = stereo ? (rmsDbL + rmsDbR) * 0.5 : rmsDbL;
-    final double maxPkDb = stereo ? math.max(holdDbL, holdDbR) : holdDbL;
+    final double avgRmsDb = stereo
+        ? (rmsDbL + rmsDbR) * 0.5
+        : (channel == 'LRmax'
+              ? math.max(rmsDbL, rmsDbR)
+              : (channel == 'Right' ? rmsDbR : rmsDbL));
+    final double maxPkDb = (stereo || channel == 'LRmax')
+        ? math.max(holdDbL, holdDbR)
+        : (channel == 'Right' ? holdDbR : holdDbL);
     final String rmsStr = avgRmsDb <= minDb + 0.5 ? '-inf' : avgRmsDb.toStringAsFixed(2);
     final String pkStr = maxPkDb <= minDb + 0.5 ? '-inf' : maxPkDb.toStringAsFixed(1);
 
@@ -3264,8 +3829,26 @@ class VuMeterPainter extends CustomPainter {
       );
     }
 
-    drawHorizontalLedRow(midY - rowH - 4, 'L', peakL, peakHoldL);
-    drawHorizontalLedRow(midY + 4, 'R', peakR, peakHoldR);
+    if (channel == 'Stereo') {
+      drawHorizontalLedRow(midY - rowH - 4, 'L', peakL, peakHoldL);
+      drawHorizontalLedRow(midY + 4, 'R', peakR, peakHoldR);
+    } else if (channel == 'LRmax') {
+      drawHorizontalLedRow(
+        midY - rowH * 0.5,
+        'LR',
+        math.max(peakL, peakR),
+        math.max(peakHoldL, peakHoldR),
+      );
+    } else if (channel == 'Right') {
+      drawHorizontalLedRow(midY - rowH * 0.5, 'R', peakR, peakHoldR);
+    } else {
+      drawHorizontalLedRow(
+        midY - rowH * 0.5,
+        _channelShortBadge(),
+        peakL,
+        peakHoldL,
+      );
+    }
 
     // Bottom dB scale ticks
     for (final db in const [-54, -42, -30, -18, -12, -6, -3, 0]) {
@@ -3302,7 +3885,9 @@ class VuMeterPainter extends CustomPainter {
           wellBgColor != old.wellBgColor ||
           compact != old.compact ||
           singleDial != old.singleDial ||
-          showLufsInPill != old.showLufsInPill;
+          showLufsInPill != old.showLufsInPill ||
+          dialStyle != old.dialStyle ||
+          overrideNeedleDb != old.overrideNeedleDb;
     }
     return true;
   }
@@ -3323,6 +3908,11 @@ class WaveformPainter extends CustomPainter {
   final bool leftToRight;
   final bool compact;
   final Color? backgroundColor;
+  final String colorMap;
+  final String channel1; // Optional explicit Ch1 (Left | Right | Mid | Side)
+  final String channel2; // Optional explicit Ch2 (Off | Left | Right | Mid | Side)
+  final String historyMode; // Off | Fast | Slow
+  final double speed; // 0.25..3.0 visible time-window speed
   final int? frameSeq;
 
   const WaveformPainter({
@@ -3338,8 +3928,51 @@ class WaveformPainter extends CustomPainter {
     required this.leftToRight,
     this.compact = false,
     this.backgroundColor,
+    this.colorMap = 'Ultraviolet Magma',
+    this.channel1 = '',
+    this.channel2 = '',
+    this.historyMode = 'Off',
+    this.speed = 1.0,
     this.frameSeq,
   });
+
+  /// Single-source time-window mapping across the entire `0.25x .. 3.0x` range
+  /// (at `0.25x` shows full [maxSlices] buffer; at `1.0x` shows 25% of buffer;
+  /// at `3.0x` zooms to the fastest 30-slice window).
+  static int visibleSlicesForSpeed(int maxSlices, double speed) {
+    final int cap = math.max(30, maxSlices);
+    final double nominal = cap * 0.25;
+    return (nominal / speed.clamp(0.25, 3.0)).round().clamp(30, cap);
+  }
+
+  int get _effectiveVisibleSlices => visibleSlicesForSpeed(maxSlices, speed);
+
+  List<WaveSlice> get _visibleHistory {
+    if (loopMode == 'Static') return history;
+    final vis = _effectiveVisibleSlices;
+    if (history.length <= vis) return history;
+    return history.sublist(history.length - vis);
+  }
+
+  (double pk, double rm, double hist) _singleChannelMetric(WaveSlice s, String ch) {
+    switch (ch) {
+      case 'Right':
+        return (s.peakR.clamp(0.0, 1.0), s.rmsR.clamp(0.0, 1.0), s.histPeakR.clamp(0.0, 1.0));
+      case 'Mid':
+        final mPk = (s.midPeak > 0.0 ? s.midPeak : (s.peakL + s.peakR) * 0.5).clamp(0.0, 1.0);
+        final mRm = (s.midRms > 0.0 ? s.midRms : (s.rmsL + s.rmsR) * 0.5).clamp(0.0, 1.0);
+        final mHs = (s.histMid > 0.0 ? s.histMid : mPk).clamp(0.0, 1.0);
+        return (mPk, mRm, mHs);
+      case 'Side':
+        final sPk = (s.sidePeak > 0.0 ? s.sidePeak : (s.peakL - s.peakR).abs()).clamp(0.0, 1.0);
+        final sRm = (s.sideRms > 0.0 ? s.sideRms : (s.rmsL - s.rmsR).abs()).clamp(0.0, 1.0);
+        final sHs = (s.histSide > 0.0 ? s.histSide : sPk).clamp(0.0, 1.0);
+        return (sPk, sRm, sHs);
+      case 'Left':
+      default:
+        return (s.peakL.clamp(0.0, 1.0), s.rmsL.clamp(0.0, 1.0), s.histPeakL.clamp(0.0, 1.0));
+    }
+  }
 
   /// Perceptual spectral-centroid RGB color (pink-weighted Low/Mid/High):
   /// Deep scarlet bass -> vivid magenta/violet mid -> electric cyan treble -> warm yellow/white transients.
@@ -3373,7 +4006,7 @@ class WaveformPainter extends CustomPainter {
       return staticColor;
     }
     if (colorMode == 'Color Map' && style != 'Sunset Coral' && style != 'Crimson Neon') {
-      final lut = VizMath.spectrogramColorLut('Ultraviolet Magma');
+      final lut = VizMath.spectrogramColorLut(colorMap);
       return lut[(peak * 255.0).round().clamp(24, 255)];
     }
     switch (style) {
@@ -3465,6 +4098,14 @@ class WaveformPainter extends CustomPainter {
   }
 
   (double pkA, double rmA, double pkB, double rmB) _channelValues(WaveSlice s) {
+    if (channel1.isNotEmpty) {
+      final a = _singleChannelMetric(s, channel1);
+      if (channel2.isEmpty || channel2 == 'Off') {
+        return (a.$1, a.$2, a.$1, a.$2);
+      }
+      final b = _singleChannelMetric(s, channel2);
+      return (a.$1, a.$2, b.$1, b.$2);
+    }
     switch (channel) {
       case 'Mid / Side':
         final mPk = s.midPeak > 0.0 ? s.midPeak : (s.peakL + s.peakR) * 0.5;
@@ -3489,6 +4130,20 @@ class WaveformPainter extends CustomPainter {
       default:
         return (s.peakL.clamp(0.0, 1.0), s.rmsL.clamp(0.0, 1.0), s.peakR.clamp(0.0, 1.0), s.rmsR.clamp(0.0, 1.0));
     }
+  }
+
+  (double hA, double hB) _historyValues(WaveSlice s) {
+    if (channel1.isNotEmpty) {
+      final a = _singleChannelMetric(s, channel1).$3;
+      final b = (channel2.isEmpty || channel2 == 'Off')
+          ? a
+          : _singleChannelMetric(s, channel2).$3;
+      return (a, b);
+    }
+    if (channel == 'Mid / Side') {
+      return (s.histMid.clamp(0.0, 1.0), s.histSide.clamp(0.0, 1.0));
+    }
+    return (s.histPeakL.clamp(0.0, 1.0), s.histPeakR.clamp(0.0, 1.0));
   }
 
   @override
@@ -3520,23 +4175,39 @@ class WaveformPainter extends CustomPainter {
       );
     }
 
-    if (history.isEmpty) return;
+    final visHistory = _visibleHistory;
+    if (visHistory.isEmpty) return;
 
-    final double colW = size.width / math.max(1, maxSlices);
+    final int denom = loopMode == 'Static' ? maxSlices : _effectiveVisibleSlices;
+    final double colW = size.width / math.max(1, denom);
     final Paint paint = Paint()..style = PaintingStyle.fill;
     final bool isTransientBars = style == 'Transient Bars';
     final bool isVividStrip = style == 'Spectral RGB' ||
         style == 'Sunset Coral' ||
         style == 'Crimson Neon';
+    final bool drawHistEnvelope = historyMode != 'Off';
 
-    for (int i = 0; i < history.length; i++) {
-      final s = history[i];
-      final double x = _sliceX(i, history.length, size.width, colW);
+    for (int i = 0; i < visHistory.length; i++) {
+      final s = visHistory[i];
+      final double x = _sliceX(i, visHistory.length, size.width, colW);
       final (pkTop, rmTop, pkBot, rmBot) = _channelValues(s);
 
       final double drawW = isTransientBars
           ? math.max(1.2, colW - 1.2)
           : (isVividStrip ? math.max(1.0, colW + 0.35) : colW + 0.6);
+
+      if (drawHistEnvelope) {
+        final (hA, hB) = _historyValues(s);
+        final double envUp = hA * halfH;
+        final double envDn = hB * halfH;
+        if (envUp + envDn > 0.6) {
+          paint.color = _slicePeakColor(s).withValues(alpha: 0.24);
+          canvas.drawRect(
+            Rect.fromLTWH(x, centerY - envUp, drawW, envUp + envDn),
+            paint,
+          );
+        }
+      }
 
       if (showPeakHistory) {
         final double hUp = pkTop * halfH;
@@ -3568,13 +4239,16 @@ class WaveformPainter extends CustomPainter {
   /// Dual-Lane Spectral Waveform (Mid/Side or Left/Right):
   /// Crisp spectral RGB fill with dark transient peak striations and optional Peak History crest.
   void _paintDualLaneSpectral(Canvas canvas, Size size) {
-    if (history.isEmpty) {
+    final visHistory = _visibleHistory;
+    if (visHistory.isEmpty) {
       return;
     }
-    final bool dualLane = channel == 'Left / Right' ||
-        channel == 'Mid / Side' ||
-        channel == 'Stereo';
-    final bool isMidSide = channel == 'Mid / Side' || compact;
+    final bool dualLane = channel1.isNotEmpty
+        ? (channel2.isNotEmpty && channel2 != 'Off')
+        : (channel == 'Left / Right' ||
+            channel == 'Mid / Side' ||
+            channel == 'Stereo');
+    final bool isMidSide = channel1.isEmpty && (channel == 'Mid / Side' || compact);
     final double topLaneH = dualLane ? size.height * 0.54 : size.height;
     final double botLaneTop = topLaneH + 2.0;
     final double botLaneH = math.max(10.0, size.height - botLaneTop);
@@ -3583,7 +4257,8 @@ class WaveformPainter extends CustomPainter {
     final double topHalf = topLaneH * 0.47;
     final double botHalf = botLaneH * 0.47;
 
-    final double colW = size.width / math.max(1, maxSlices);
+    final int denom = loopMode == 'Static' ? maxSlices : _effectiveVisibleSlices;
+    final double colW = size.width / math.max(1, denom);
     final double drawW = math.max(1.0, colW + 0.35);
     final Paint paint = Paint()..style = PaintingStyle.fill;
     final Paint peakCrestPaint = Paint()
@@ -3592,10 +4267,12 @@ class WaveformPainter extends CustomPainter {
       ..style = PaintingStyle.stroke;
     final Path? topCrest = showPeakHistory && !compact ? Path() : null;
     bool topCrestStarted = false;
+    final bool drawHistEnvelope = historyMode != 'Off';
+    final lut = VizMath.spectrogramColorLut(colorMap);
 
-    for (int i = 0; i < history.length; i++) {
-      final s = history[i];
-      final double x = _sliceX(i, history.length, size.width, colW);
+    for (int i = 0; i < visHistory.length; i++) {
+      final s = visHistory[i];
+      final double x = _sliceX(i, visHistory.length, size.width, colW);
       final (pkA, rmA, pkB, rmB) = isMidSide && dualLane
           ? (
               (s.midPeak > 0.0 ? s.midPeak : (s.peakL + s.peakR) * 0.5).clamp(0.0, 1.0),
@@ -3605,15 +4282,30 @@ class WaveformPainter extends CustomPainter {
             )
           : _channelValues(s);
 
+      if (drawHistEnvelope) {
+        final (hA, hB) = _historyValues(s);
+        final double ehA = hA * topHalf;
+        if (ehA > 0.5) {
+          paint.color = Colors.white.withValues(alpha: 0.16);
+          canvas.drawRect(Rect.fromLTWH(x, topCy - ehA, drawW, ehA * 2.0), paint);
+        }
+        if (dualLane) {
+          final double ehB = hB * botHalf;
+          if (ehB > 0.5) {
+            paint.color = Colors.white.withValues(alpha: 0.14);
+            canvas.drawRect(Rect.fromLTWH(x, botCy - ehB, drawW, ehB * 2.0), paint);
+          }
+        }
+      }
+
       final double mH = pkA * topHalf;
       if (mH > 0.5) {
         final Color baseCol = colorMode == 'Static'
             ? staticColor
             : (colorMode == 'Color Map'
-                  ? VizMath.spectrogramColorLut('Ultraviolet Magma')[(pkA * 255.0).round().clamp(24, 255)]
+                  ? lut[(pkA * 255.0).round().clamp(24, 255)]
                   : (s.midColor ?? spectralRgbFromBands(s.eLow, s.eMid, s.eHigh, pkA)));
         paint.color = baseCol;
-        // Crisp vertical micro-striation on odd columns when peak exceeds RMS
         final double stripeW = (colW >= 1.6 && (i & 1) == 1 && pkA > rmA + 0.08)
             ? math.max(0.9, colW * 0.72)
             : drawW;
@@ -3633,7 +4325,7 @@ class WaveformPainter extends CustomPainter {
           final Color sideCol = colorMode == 'Static'
               ? staticColor.withValues(alpha: 0.82)
               : (colorMode == 'Color Map'
-                    ? VizMath.spectrogramColorLut('Frost Ice')[(pkB * 255.0).round().clamp(24, 255)]
+                    ? lut[(pkB * 255.0).round().clamp(24, 255)]
                     : (s.sideColor ?? Color.lerp(const Color(0xFF3673F1), const Color(0xFF67F3D8), pkB)!));
           paint.color = sideCol;
           final double stripeW = (colW >= 1.6 && (i & 1) == 1 && pkB > rmB + 0.08)
@@ -3659,12 +4351,28 @@ class WaveformPainter extends CustomPainter {
     const double rightScaleW = 34.0;
     final double plotW = math.max(60.0, size.width - rightScaleW);
     final double totalH = math.max(44.0, size.height - topPad - bottomPad);
-    final bool splitStereo = channel == 'Left / Right' ||
-        channel == 'Mid / Side' ||
-        channel == 'Stereo';
-    final bool isMidSide = channel == 'Mid / Side';
+    final bool splitStereo = channel1.isNotEmpty
+        ? (channel2.isNotEmpty && channel2 != 'Off')
+        : (channel == 'Left / Right' ||
+            channel == 'Mid / Side' ||
+            channel == 'Stereo');
+    final bool isMidSide = channel1.isNotEmpty
+        ? (channel1 == 'Mid' && channel2 == 'Side')
+        : channel == 'Mid / Side';
     final double laneGap = splitStereo ? 3.0 : 0.0;
     final double laneH = splitStereo ? (totalH - laneGap) * 0.5 : totalH;
+    final visHistory = _visibleHistory;
+    final int denom = loopMode == 'Static' ? maxSlices : _effectiveVisibleSlices;
+    final bool drawHistEnvelope = historyMode != 'Off';
+    final lut = VizMath.spectrogramColorLut(colorMap);
+
+    String tagFor(String ch) => switch (ch) {
+          'Left' => 'L',
+          'Right' => 'R',
+          'Mid' => 'M',
+          'Side' => 'S',
+          _ => 'L',
+        };
 
     void drawLane(double laneTop, String tag, bool isSecondLane) {
       final Rect laneRect = Rect.fromLTWH(0, laneTop, plotW, laneH);
@@ -3723,19 +4431,30 @@ class WaveformPainter extends CustomPainter {
       );
       infTp.paint(canvas, Offset(plotW + 5, cy - infTp.height * 0.5));
 
-      if (history.isEmpty) return;
+      if (visHistory.isEmpty) return;
 
-      final double colW = plotW / math.max(1, maxSlices);
+      final double colW = plotW / math.max(1, denom);
       final Paint peakFill = Paint()..color = const Color(0xFF1F5B42);
       final Paint peakRim = Paint()..color = const Color(0xFF34D399).withValues(alpha: 0.75);
       final Paint rmsCore = Paint()..color = const Color(0xFFC8E6D8).withValues(alpha: 0.90);
 
-      for (int i = 0; i < history.length; i++) {
-        final s = history[i];
-        final double x = _sliceX(i, history.length, plotW, colW);
+      for (int i = 0; i < visHistory.length; i++) {
+        final s = visHistory[i];
+        final double x = _sliceX(i, visHistory.length, plotW, colW);
         final (pkA, rmA, pkB, rmB) = _channelValues(s);
         final double pk = isSecondLane ? pkB : pkA;
         final double rm = isSecondLane ? rmB : rmA;
+
+        if (drawHistEnvelope) {
+          final (hA, hB) = _historyValues(s);
+          final double eh = (isSecondLane ? hB : hA) * halfH;
+          if (eh > 0.5) {
+            canvas.drawRect(
+              Rect.fromLTWH(x, cy - eh, colW + 0.6, eh * 2.0),
+              Paint()..color = Colors.white.withValues(alpha: 0.14),
+            );
+          }
+        }
 
         final double pH = pk * halfH;
         if (pH > 0.5) {
@@ -3745,8 +4464,7 @@ class WaveformPainter extends CustomPainter {
                     : spectralRgbFromBands(s.eLow, s.eMid, s.eHigh, pk))
                 .withValues(alpha: 0.88);
           } else if (colorMode == 'Color Map') {
-            peakFill.color =
-                VizMath.spectrogramColorLut('Ultraviolet Magma')[(pk * 255.0).round().clamp(24, 255)];
+            peakFill.color = lut[(pk * 255.0).round().clamp(24, 255)];
           } else {
             peakFill.color = staticColor.withValues(alpha: 0.55);
           }
@@ -3771,7 +4489,11 @@ class WaveformPainter extends CustomPainter {
     }
 
     if (splitStereo) {
-      drawLane(topPad, isMidSide ? 'M' : 'L', false);
+      final tag1 = channel1.isNotEmpty ? tagFor(channel1) : (isMidSide ? 'M' : 'L');
+      final tag2 = channel2.isNotEmpty && channel2 != 'Off'
+          ? tagFor(channel2)
+          : (isMidSide ? 'S' : 'R');
+      drawLane(topPad, tag1, false);
       canvas.drawLine(
         Offset(0, topPad + laneH + laneGap * 0.5),
         Offset(size.width, topPad + laneH + laneGap * 0.5),
@@ -3779,11 +4501,13 @@ class WaveformPainter extends CustomPainter {
           ..color = Colors.white.withValues(alpha: 0.16)
           ..strokeWidth = 1.0,
       );
-      drawLane(topPad + laneH + laneGap, isMidSide ? 'S' : 'R', true);
+      drawLane(topPad + laneH + laneGap, tag2, true);
     } else {
-      final tag = channel == 'Right'
-          ? 'R'
-          : (channel == 'Mid' ? 'M' : (channel == 'Side' ? 'S' : 'L'));
+      final tag = channel1.isNotEmpty
+          ? tagFor(channel1)
+          : (channel == 'Right'
+              ? 'R'
+              : (channel == 'Mid' ? 'M' : (channel == 'Side' ? 'S' : 'L')));
       drawLane(topPad, tag, false);
     }
 
@@ -3821,7 +4545,14 @@ class WaveformPainter extends CustomPainter {
           sweepIndex != old.sweepIndex ||
           showPeakHistory != old.showPeakHistory ||
           compact != old.compact ||
-          leftToRight != old.leftToRight;
+          leftToRight != old.leftToRight ||
+          backgroundColor != old.backgroundColor ||
+          maxSlices != old.maxSlices ||
+          colorMap != old.colorMap ||
+          channel1 != old.channel1 ||
+          channel2 != old.channel2 ||
+          historyMode != old.historyMode ||
+          speed != old.speed;
     }
     return true;
   }
@@ -3846,6 +4577,9 @@ class SpectrogramPainter extends CustomPainter {
   final ui.Image? waterfallImage; // Optional 128-bin GPU texture (1 draw call @ 60fps)
   final bool verticalScrollUp; // Authentic upward waterfall (dy < 0)
   final bool compact;
+  final double fade; // 0.0..1.0 trailing edge fade into floor
+  final double speed; // 0.25..3.0 GPU texture time-window zoom
+  final double sweepFraction; // 0.0..1.0 Static sweep cursor position
   final int? frameSeq;
 
   const SpectrogramPainter({
@@ -3865,6 +4599,9 @@ class SpectrogramPainter extends CustomPainter {
     this.waterfallImage,
     this.verticalScrollUp = true,
     this.compact = false,
+    this.fade = 0.0,
+    this.speed = 1.0,
+    this.sweepFraction = 0.0,
     this.frameSeq,
   });
 
@@ -3935,13 +4672,22 @@ class SpectrogramPainter extends CustomPainter {
     return entry;
   }
 
+  /// Maps spectrogram time-window `speed` (`0.25 .. 3.0`) across the full
+  /// slider range without a dead zone below `1.0` (both GPU texture & CPU fallback).
+  static int visibleRowsForSpeed(int totalRows, double speed) {
+    final int cap = math.max(24, totalRows);
+    final double nominal = cap * 0.25;
+    return (nominal / speed.clamp(0.25, 3.0)).round().clamp(24, cap);
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final double nyquist =
         math.min(20000.0, (sampleRate >= 8000 ? sampleRate : 48000.0) * 0.5);
     final bool horiz = orientation == 'Horizontal';
-    final bool drawPiano = !compact && showPianoOverlay;
-    final bool drawFreq = !compact && showFreqOverlay;
+    final bool allowOverlays = !compact || (size.width >= 110.0 && size.height >= 56.0);
+    final bool drawPiano = allowOverlays && showPianoOverlay;
+    final bool drawFreq = allowOverlays && showFreqOverlay;
     final double pianoW = drawPiano ? 18.0 : 0.0;
     final double freqW = drawFreq ? 24.0 : 0.0;
     final double leftPad = horiz ? (pianoW + freqW) : 0.0;
@@ -3963,29 +4709,84 @@ class SpectrogramPainter extends CustomPainter {
     // Fast GPU-uploaded 128-bin waterfall texture path (1 drawImageRect call!)
     final img = waterfallImage;
     if (img != null) {
-      canvas.drawImageRect(
-        img,
-        Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
-        plot,
-        Paint()..filterQuality = FilterQuality.low,
-      );
+      final double imgW = img.width.toDouble();
+      final double imgH = img.height.toDouble();
+      final double visRows = loopMode == 'Static'
+          ? imgH
+          : visibleRowsForSpeed(img.height, speed).toDouble();
+      final Rect src = Rect.fromLTWH(0.0, imgH - visRows, imgW, visRows);
+      final imgPaint = Paint()..filterQuality = FilterQuality.low;
+
+      if (!horiz) {
+        canvas.drawImageRect(img, src, plot, imgPaint);
+        if (loopMode == 'Static') {
+          final sy = plot.top + sweepFraction.clamp(0.0, 1.0) * plot.height;
+          canvas.drawLine(
+            Offset(plot.left, sy),
+            Offset(plot.right, sy),
+            Paint()
+              ..color = Colors.white.withValues(alpha: 0.78)
+              ..strokeWidth = 1.2,
+          );
+        }
+      } else {
+        // GPU Canvas rotation (-90 deg): low freq at bottom, high freq at top,
+        // newest time at right (or left when leftToRight). Zero CPU transpose.
+        canvas.save();
+        canvas.clipRect(plot);
+        if (leftToRight) {
+          canvas.translate(plot.right, plot.bottom);
+          canvas.scale(-1.0, 1.0);
+          canvas.rotate(-math.pi * 0.5);
+        } else {
+          canvas.translate(plot.left, plot.bottom);
+          canvas.rotate(-math.pi * 0.5);
+        }
+        canvas.drawImageRect(
+          img,
+          src,
+          Rect.fromLTWH(0.0, 0.0, plot.height, plot.width),
+          imgPaint,
+        );
+        canvas.restore();
+        if (loopMode == 'Static') {
+          final double frac = sweepFraction.clamp(0.0, 1.0);
+          final double sx = leftToRight
+              ? plot.right - frac * plot.width
+              : plot.left + frac * plot.width;
+          canvas.drawLine(
+            Offset(sx, plot.top),
+            Offset(sx, plot.bottom),
+            Paint()
+              ..color = Colors.white.withValues(alpha: 0.78)
+              ..strokeWidth = 1.2,
+          );
+        }
+      }
     } else if (history.isNotEmpty) {
       const int freqRows = 48;
       final remap = scaleRemapLut(scale, freqRows, nyquist);
       final Paint cellPaint = Paint()..style = PaintingStyle.fill;
+      final int visCap = loopMode == 'Static'
+          ? math.max(1, maxHistory)
+          : visibleRowsForSpeed(maxHistory, speed);
+      final int startIdx = loopMode == 'Static'
+          ? 0
+          : math.max(0, history.length - visCap);
+      final int visLen = history.length - startIdx;
 
       if (horiz) {
-        final double colW = plot.width / math.max(1, maxHistory);
+        final double colW = plot.width / math.max(1, visCap);
         final double rowH = plot.height / freqRows;
 
-        for (int t = 0; t < history.length; t++) {
-          final bands = history[t];
+        for (int i = 0; i < visLen; i++) {
+          final bands = history[startIdx + i];
           if (bands.length < 128) continue;
           final double x = loopMode == 'Static'
-              ? plot.left + t * colW
+              ? plot.left + i * colW
               : (leftToRight
-                  ? plot.left + (history.length - 1 - t) * colW
-                  : plot.right - (history.length - t) * colW);
+                  ? plot.left + (visLen - 1 - i) * colW
+                  : plot.right - (visLen - i) * colW);
 
           for (int f = 0; f < freqRows; f++) {
             final double v0 = bands[remap.i0[f]];
@@ -4003,7 +4804,7 @@ class SpectrogramPainter extends CustomPainter {
         }
 
         if (loopMode == 'Static') {
-          final sx = plot.left + (sweepIndex % math.max(1, maxHistory)) * colW;
+          final sx = plot.left + (sweepIndex % math.max(1, visCap)) * colW;
           canvas.drawLine(
             Offset(sx, plot.top),
             Offset(sx, plot.bottom),
@@ -4015,16 +4816,16 @@ class SpectrogramPainter extends CustomPainter {
       } else {
         const int vBins = 64;
         final vRemap = scaleRemapLut(scale, vBins, nyquist);
-        final double rowH = plot.height / math.max(1, maxHistory);
+        final double rowH = plot.height / math.max(1, visCap);
         final double colW = plot.width / vBins;
-        for (int t = 0; t < history.length; t++) {
-          final bands = history[t];
+        for (int i = 0; i < visLen; i++) {
+          final bands = history[startIdx + i];
           if (bands.length < 128) continue;
           final double y = loopMode == 'Static'
-              ? plot.top + t * rowH
+              ? plot.top + i * rowH
               : (verticalScrollUp
-                    ? plot.bottom - (history.length - t) * rowH
-                    : plot.top + (history.length - 1 - t) * rowH);
+                    ? plot.bottom - (visLen - i) * rowH
+                    : plot.top + (visLen - 1 - i) * rowH);
           for (int f = 0; f < vBins; f++) {
             final double v0 = bands[vRemap.i0[f]];
             final double v1 = bands[vRemap.i1[f]];
@@ -4051,6 +4852,33 @@ class SpectrogramPainter extends CustomPainter {
           );
         }
       }
+    }
+
+    // Single GPU linear-gradient trailing Fade overlay (0.0..1.0)
+    if (fade > 0.01) {
+      final f = fade.clamp(0.0, 1.0);
+      final Alignment begin;
+      final Alignment end;
+      if (horiz) {
+        begin = leftToRight ? Alignment.centerRight : Alignment.centerLeft;
+        end = leftToRight ? Alignment.centerLeft : Alignment.centerRight;
+      } else {
+        begin = verticalScrollUp ? Alignment.topCenter : Alignment.bottomCenter;
+        end = verticalScrollUp ? Alignment.bottomCenter : Alignment.topCenter;
+      }
+      canvas.drawRect(
+        plot,
+        Paint()
+          ..shader = LinearGradient(
+            begin: begin,
+            end: end,
+            colors: [
+              lut[0].withValues(alpha: f * 0.96),
+              lut[0].withValues(alpha: 0.0),
+            ],
+            stops: [0.0, (0.20 + f * 0.65).clamp(0.20, 0.95)],
+          ).createShader(plot),
+      );
     }
 
     // Frequency-accurate 88-key MIDI (A0..C8) Piano Overlay (52 white keys + 36 black keys)
@@ -4243,12 +5071,16 @@ class SpectrogramPainter extends CustomPainter {
           orientation != old.orientation ||
           loopMode != old.loopMode ||
           sweepIndex != old.sweepIndex ||
+          leftToRight != old.leftToRight ||
           tiltDbPerOct != old.tiltDbPerOct ||
           showFreqOverlay != old.showFreqOverlay ||
           showPianoOverlay != old.showPianoOverlay ||
           sampleRate != old.sampleRate ||
           verticalScrollUp != old.verticalScrollUp ||
-          compact != old.compact;
+          compact != old.compact ||
+          fade != old.fade ||
+          speed != old.speed ||
+          sweepFraction != old.sweepFraction;
     }
     return true;
   }
@@ -4848,6 +5680,7 @@ class PrecisionFreqAnalysisPainter extends CustomPainter {
   final String scale; // Logarithmic | Linear
   final double sampleRate;
   final Offset? hoverPos;
+  final ValueNotifier<Offset?>? hoverPosNotifier;
   final Color liveColor;
 
   const PrecisionFreqAnalysisPainter({
@@ -4856,9 +5689,10 @@ class PrecisionFreqAnalysisPainter extends CustomPainter {
     required this.style,
     required this.scale,
     required this.sampleRate,
-    required this.hoverPos,
+    this.hoverPos,
+    this.hoverPosNotifier,
     required this.liveColor,
-  });
+  }) : super(repaint: hoverPosNotifier);
 
   static const double _minDb = -100.0;
   static const double _maxDb = 0.0;
@@ -5081,9 +5915,10 @@ class PrecisionFreqAnalysisPainter extends CustomPainter {
     );
 
     // Interactive cursor crosshair readout (Freq Hz • dB • Musical Note)
-    if (hoverPos != null && plotRect.contains(hoverPos!)) {
-      final hx = hoverPos!.dx;
-      final hy = hoverPos!.dy;
+    final Offset? activeHover = hoverPosNotifier?.value ?? hoverPos;
+    if (activeHover != null && plotRect.contains(activeHover)) {
+      final hx = activeHover.dx;
+      final hy = activeHover.dy;
       final crossPaint = Paint()
         ..color = Colors.white.withValues(alpha: 0.30)
         ..strokeWidth = 0.8;
@@ -5105,10 +5940,14 @@ class PrecisionFreqAnalysisPainter extends CustomPainter {
           color: Color(0xFFF8FAFC),
         ),
         (tp) {
-          final bx = (hx + 10.0 + tp.width + 10.0 > plotRight)
-              ? (hx - tp.width - 18.0).clamp(plotLeft + 4.0, plotRight - tp.width - 12.0)
-              : (hx + 10.0);
-          final by = (hy - tp.height - 10.0).clamp(plotTop + 4.0, plotBottom - tp.height - 8.0);
+          final double minBx = plotLeft + 4.0;
+          final double maxBx = math.max(minBx, plotRight - tp.width - 12.0);
+          final double bx = (hx + 10.0 + tp.width + 10.0 > plotRight)
+              ? (hx - tp.width - 18.0).clamp(minBx, maxBx)
+              : (hx + 10.0).clamp(minBx, maxBx);
+          final double minBy = plotTop + 4.0;
+          final double maxBy = math.max(minBy, plotBottom - tp.height - 8.0);
+          final double by = (hy - tp.height - 10.0).clamp(minBy, maxBy);
           final rect = RRect.fromRectAndRadius(
             Rect.fromLTWH(bx - 5.0, by - 3.0, tp.width + 10.0, tp.height + 6.0),
             const Radius.circular(4),
@@ -5392,13 +6231,15 @@ class DeltaTransferPainter extends CustomPainter {
   final List<double> postBands;
   final double sampleRate;
   final Offset? hoverPos;
+  final ValueNotifier<Offset?>? hoverPosNotifier;
 
   const DeltaTransferPainter({
     required this.preBands,
     required this.postBands,
     required this.sampleRate,
     this.hoverPos,
-  });
+    this.hoverPosNotifier,
+  }) : super(repaint: hoverPosNotifier);
 
   static const double _maxDeltaDb = 24.0;
   static const double _minDeltaDb = -24.0;
@@ -5614,8 +6455,9 @@ class DeltaTransferPainter extends CustomPainter {
       );
 
       // Hover crosshair & live Hz / Note / Delta readout
-      if (hoverPos != null && plotRect.contains(hoverPos!)) {
-        final hx = hoverPos!.dx;
+      final Offset? activeHover = hoverPosNotifier?.value ?? hoverPos;
+      if (activeHover != null && plotRect.contains(activeHover)) {
+        final hx = activeHover.dx;
         final t = ((hx - _padLeft) / plotW).clamp(0.0, 1.0);
         final idx = (t * (n - 1)).round().clamp(0, n - 1);
         final dAt = smoothed[idx];
@@ -5646,10 +6488,14 @@ class DeltaTransferPainter extends CustomPainter {
             color: Color(0xFFF8FAFC),
           ),
           (tp) {
+            final double minTx = plotRect.left + 3.0;
+            final double maxTx = math.max(minTx, plotRect.right - tp.width - 3.0);
             final tx = (hx + 8.0 + tp.width > plotRect.right)
-                ? hx - tp.width - 8.0
-                : hx + 8.0;
-            final ty = (hy - tp.height - 6.0).clamp(plotRect.top + 3.0, plotRect.bottom - tp.height - 3.0);
+                ? (hx - tp.width - 8.0).clamp(minTx, maxTx)
+                : (hx + 8.0).clamp(minTx, maxTx);
+            final double minTy = plotRect.top + 3.0;
+            final double maxTy = math.max(minTy, plotRect.bottom - tp.height - 3.0);
+            final ty = (hy - tp.height - 6.0).clamp(minTy, maxTy);
             canvas.drawRRect(
               RRect.fromRectAndRadius(
                 Rect.fromLTWH(tx - 4, ty - 2, tp.width + 8, tp.height + 4),

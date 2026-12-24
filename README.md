@@ -1,4 +1,4 @@
-# ViPER4Windows v2.1.2 (Studio Console Edition)
+# ViPER4Windows v2.1.3 (Studio Console Edition)
 
 <p align="center">
   <strong>System-Wide 64-bit Windows Audio Processing Object (APO) & 64-bit Double-Precision Pro-Audio Mastering DSP Console</strong><br>
@@ -9,7 +9,7 @@
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64%20%2B%20ARM64-0078D4?style=flat-square&logo=windows">
   <img alt="DSP Engine" src="https://img.shields.io/badge/DSP-64--bit%20Float64%20C%2B%2B20%20SIMD-1E293B?style=flat-square&logo=cplusplus">
   <img alt="Desktop UI" src="https://img.shields.io/badge/GUI-Flutter%20Windows-02569B?style=flat-square&logo=flutter">
-  <img alt="Version" src="https://img.shields.io/badge/Release-v2.1.2%20(Build%20261227)-22C55E?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/Release-v2.1.3%20(Build%20261228)-22C55E?style=flat-square">
   <img alt="Hi-Res DAC" src="https://img.shields.io/badge/Hi--Res%20DAC-32--bit%20%2F%20768%20kHz-FF0000?style=flat-square">
 </p>
 
@@ -136,7 +136,7 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 
 ## Key Features
 
-### 0. End-to-End 64-bit IEEE-754 Double-Precision DSP, Universal x64 SIMD, Native ARM64 & Studio Workflow (`v2.1.2`)
+### 0. End-to-End 64-bit IEEE-754 Double-Precision DSP, Universal x64 SIMD, Native ARM64 & Unified Modular Metering (`v2.1.3`)
 - **Full 64-bit `double` Internal Audio Pipeline**: WASAPI 32-bit `float` frames are widened to 64-bit IEEE-754 `double` at APO entry via SIMD, processed across all 30 DSP modules & utilities (Parametric EQ, ViPER-DDC, DynamicEQ, ArbEQ, Convolver, VHE, FET Compressor, 5-Band MBC, Reverberation, Tube/AnalogX, Bass/Clarity, Limiter, etc.) with `-300+ dB` internal quantization headroom (verified `< -160 dBFS` noise floor across extreme `-30 dB -> 10-band high-Q PEQ @ 192 kHz -> +30 dB` gain staging), and narrowed back to 32-bit `float` at WASAPI output.
 - **Universal x64 Runtime SIMD Dispatch + Native ARM64 NEON**:
   - **x64 Universal build** (`ViPER4Windows_Setup_x64.exe` / `ViPER4Windows_Portable_x64.zip`): single binary with full CPUID + OS `XCR0` runtime detection and isolated per-file `/arch:AVX2` + `/GL-` and `/arch:AVX512` + `/GL-` translation units (zero VEX/EVEX instruction leakage into SSE2 code paths). Automatically selects the fastest safe ISA on every CPU with zero risk of choosing the wrong installer.
@@ -151,7 +151,8 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 
 - **Self-Contained 64-bit `DoubleFft` & `PConvDouble`**: Pure C++20 64-bit real FFT and zero-latency partitioned overlap-save convolver with planar FMA complex MAC, invariant `tailAccum` partition caching, adaptive partition sizing (`512..4096`), 64-bit Lanczos-3 IR resampling, and a 10 ms zero-RT-free cosine crossfade swap on live IR switching, with **zero external runtime DLLs** (`libfftw3`, `libsndfile`, `muparserx` not needed).
 - **2×2 Mid/Side Linear-Phase FIR EQ**: Zero-RT-allocation 64-bit overlap-add Linear-Phase Parametric EQ with fused `[H_LL, H_LR; H_RL, H_RR]` M/S matrix convolution and off-RT kernel rebuild.
-- **Live Pipeline Telemetry & Honest EEL_VM Scope**: The top header badge and `Driver Status -> Active Audio Pipeline` display real WASAPI PCM rate alongside live `APO DSP Time (ms)` and output `dBFS` (zero fake VBR kbps, `0.0px` layout stability, offstage-paused), plus active 64-bit SIMD tier (`FLOAT64_DSP | AVX512` / `AVX2+FMA` / `SSE2` / `NEON`). Note: `Liveprog` user `.eel` scripts continue executing inside the 32-bit float `EEL_VM` (`NSEEL_VM_regvar`) SEH sandbox with clean `double <-> float` boundary conversion and finite-value clamping.
+- **Live Pipeline Telemetry & Honest EEL_VM Scope**: The top header badge (zero duplicate `192k` or status LEDs) and `Driver Status -> Active Audio Pipeline` display real WASAPI PCM rate alongside live `APO DSP Time (ms)`, `Live Output Peak (dBFS)`, and measured `APO Callback Rate (Hz / fr/s)` (zero fake VBR kbps, `0.0px` layout stability, offstage-paused), plus active 64-bit SIMD tier (`FLOAT64_DSP | AVX512` / `AVX2+FMA` / `SSE2` / `NEON`). Note: `Liveprog` user `.eel` scripts continue executing inside the 32-bit float `EEL_VM` (`NSEEL_VM_regvar`) SEH sandbox with clean `double <-> float` boundary conversion and finite-value clamping.
+- **Unified Modular Metering & Per-Visualizer Settings (`v2.1.3`)**: 1–7 simultaneous active meter modules (`Spectrogram`, `Waveform`, `Loudness` with **AES-17 `RMS +3: Fast/Slow`**, `Stereometer` with 5 Unipolar/Bipolar/Lissajous modes + noise-gated `Normalize` + `Guides`, `VU` `Style 1` Flat / `Style 2` Curved Arc + `LRmax`, `Oscilloscope`, `Spectrum` with `FFT`/`Color Bars`/`Both` + real `Tilt` + dynamic `Range`/`Center` + optional `Threshold`/`Thresh Follows Slope` + Target Curve `Offset`/`±Spread`), **14 scientific Color Maps** (zero commercial trademarks), draggable resize dividers, `< ▲ >` reorder/solo pills, interactive zero-`setState` hover crosshairs (`Waveform` `-dB`/`s`, `Spectrum` `dB | Hz | Note ± Cents`, `Spectrogram` `Hz | Note | s`), unified `VisualizerSettingsDrawer` synchronized across Studio, Compact Meter Dock (with upward auto-expand), and Studio Strip Dock, plus Win32 multi-monitor `Reposition ▾` (`Top` / `Bottom` / `Move To Display`).
 - **Studio Ergonomics & Backup (`v2.1.2`)**: Neutral `0.0 dB` gain formatting (no `+0.0 dB`), magnetic center detents & double-click/`0` reset, full keyboard-arrow stepping (`Arrow`, `Shift+Arrow`, `PageUp/PageDown`, `Home/End`) across sliders, knobs, and numeric input dialogs, Hi-Res `32K` FFT tooltip guidance, 100 ms preset-stepping BulkData debounce, non-intrusive missing IR/DDC warnings, **1-Click Full Studio Backup/Restore (`.zip`)**, and **Auto-Remember Profile per Audio Endpoint** (HP/SPK mode + preset + DSP settings).
 
 ### 1. Mastering Equalizer Suite (Zero-Latency / Natural 2× OS / Linear FIR)
@@ -234,7 +235,7 @@ $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
   -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
 & $msbuild "ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj" `
   /p:Configuration=Release /p:Platform=x64 `
-  /p:ViperVersionCode=261227 /p:ViperVersionName=2.1.2 /m /v:minimal
+  /p:ViperVersionCode=261228 /p:ViperVersionName=2.1.3 /m /v:minimal
 # For native Windows on ARM64 APO DLL, use /p:Platform=ARM64 and /DMyArch=arm64 below.
 
 # 2. Analyze, Test (200+ unit & widget tests) & Build Flutter Windows Desktop Release
@@ -246,7 +247,7 @@ flutter build windows --release
 Set-Location ..
 
 # 3. Compile Windows Installer (.exe)
-& "$env:LOCALAPPDATA\Programs\Inno\ISCC.exe" /DMyArch=x64 /DMyAppVersion=2.1.2 "Installer\ViPER4Windows.iss"
+& "$env:LOCALAPPDATA\Programs\Inno\ISCC.exe" /DMyArch=x64 /DMyAppVersion=2.1.3 "Installer\ViPER4Windows.iss"
 # Output: build\installer\ViPER4Windows_Setup_x64.exe
 ```
 

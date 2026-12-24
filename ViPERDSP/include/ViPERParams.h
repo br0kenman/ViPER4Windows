@@ -1,10 +1,10 @@
 #pragma once
 
 #ifndef VERSION_CODE
-#define VERSION_CODE 261227
+#define VERSION_CODE 261228
 #endif
 #ifndef VERSION_NAME
-#define VERSION_NAME "2.1.2"
+#define VERSION_NAME "2.1.3"
 #endif
 
 #define COMMAND_CODE_GET 0x01

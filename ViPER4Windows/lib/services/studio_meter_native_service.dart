@@ -212,15 +212,82 @@ class StudioMeterNativeService extends ChangeNotifier {
     }
   }
 
+  /// Validates a local Windows recording directory path before passing it to
+  /// native Win32 APIs (blocks UNC shares, device namespaces, NTFS ADS, `..`,
+  /// control/wildcard characters, and protected OS root directories).
+  static bool isSafeRecordingFolderPath(String path) {
+    final trimmed = path.trim();
+    if (trimmed.length < 3 || trimmed.length > 240) return false;
+    // Must start with explicit drive letter root: "X:\..." or "X:/..."
+    final c0 = trimmed.codeUnitAt(0);
+    final isDriveLetter =
+        (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122);
+    if (!isDriveLetter || trimmed[1] != ':') return false;
+    if (trimmed[2] != '\\' && trimmed[2] != '/') return false;
+    // Reject UNC / device paths, wildcards, control chars, NTFS ADS colons.
+    if (trimmed.startsWith(r'\\') || trimmed.startsWith('//')) return false;
+    for (int i = 0; i < trimmed.length; i++) {
+      final code = trimmed.codeUnitAt(i);
+      if (code < 0x20 ||
+          code == 0x22 || // "
+          code == 0x2A || // *
+          code == 0x3C || // <
+          code == 0x3E || // >
+          code == 0x3F || // ?
+          code == 0x7C) {
+        return false;
+      }
+      if (code == 0x3A && i != 1) return false; // ':' outside drive spec
+    }
+    final normalized = trimmed.replaceAll('/', '\\');
+    final segments = normalized.split('\\');
+    for (final seg in segments) {
+      if (seg == '..') return false;
+    }
+    // Reject protected Windows OS directories (prevents High-IL writes into OS trees).
+    final lowerNorm = normalized
+        .replaceAll(RegExp(r'\\+'), r'\')
+        .replaceAll(RegExp(r'\\+$'), '')
+        .toLowerCase();
+    const envKeys = <String>[
+      'SystemRoot',
+      'WINDIR',
+      'ProgramFiles',
+      'ProgramFiles(x86)',
+      'ProgramW6432',
+      'ProgramData',
+    ];
+    for (final key in envKeys) {
+      final rawRoot = Platform.environment[key];
+      if (rawRoot == null || rawRoot.trim().length < 3) continue;
+      final root = rawRoot
+          .trim()
+          .replaceAll('/', '\\')
+          .replaceAll(RegExp(r'\\+'), r'\')
+          .replaceAll(RegExp(r'\\+$'), '')
+          .toLowerCase();
+      if (lowerNorm == root || lowerNorm.startsWith('$root\\')) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<String> resolveRecordingsFolder({String? customFolder}) async {
     if (customFolder != null && customFolder.trim().isNotEmpty) {
-      return customFolder.trim();
+      final trimmed = customFolder.trim();
+      if (isSafeRecordingFolderPath(trimmed)) {
+        return trimmed;
+      }
+      _log.warning('Ignoring unsafe custom recording folder: $trimmed');
     }
     if (_canCallNative) {
       try {
         final nativeDir =
             await _invoke(_recorderChannel, 'getDefaultRecordingsFolder');
-        if (nativeDir is String && nativeDir.trim().isNotEmpty) {
+        if (nativeDir is String &&
+            nativeDir.trim().isNotEmpty &&
+            isSafeRecordingFolderPath(nativeDir.trim())) {
           return nativeDir.trim();
         }
       } catch (e) {
@@ -255,12 +322,12 @@ class StudioMeterNativeService extends ChangeNotifier {
     notifyListeners();
     try {
       final folder = await resolveRecordingsFolder(customFolder: customFolder);
-      if (_testHandler == null) {
-        final dir = Directory(folder);
-        if (!await dir.exists()) {
-          await dir.create(recursive: true);
-        }
+      if (!isSafeRecordingFolderPath(folder)) {
+        _showToast('Invalid recording folder path', isError: true);
+        return false;
       }
+      // Do NOT call Directory(folder).create(recursive: true) from Dart: the
+      // native Win32 channel validates reparse points and OS roots before mkdir.
       final wavPath = _buildUniqueWavPath(folder);
       final res = await _invoke(_recorderChannel, 'startRecording', {
         'outputPath': wavPath,

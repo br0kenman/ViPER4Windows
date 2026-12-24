@@ -80,6 +80,10 @@ LONG WINAPI CrashHandler(EXCEPTION_POINTERS* ep) {
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   SetUnhandledExceptionFilter(CrashHandler);
+  // Restrict runtime DLL search to the app directory and System32 so
+  // LoadLibrary / Flutter FFI calls cannot resolve DLLs from CWD or PATH.
+  ::SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                             LOAD_LIBRARY_SEARCH_SYSTEM32);
 
   wchar_t exePath[MAX_PATH];
   if (::GetModuleFileNameW(nullptr, exePath, MAX_PATH)) {

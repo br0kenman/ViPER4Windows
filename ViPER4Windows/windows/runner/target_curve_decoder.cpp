@@ -207,12 +207,13 @@ template <typename ReadFn, typename SeekFn>
 bool StreamDecodeBlocks(int sampleRate,
                         int channels,
                         uint64_t estimatedTotalFrames,
+                        uint64_t fileSizeBytes,
                         ReadFn&& readFrames,
                         SeekFn&& seekFrame,
                         std::vector<double>& outBands128,
                         std::string& outError,
                         const std::atomic<bool>& cancelFlag) {
-  if (channels <= 0 || channels > 32 || sampleRate < 8000) {
+  if (channels <= 0 || channels > 32 || sampleRate < 8000 || sampleRate > 768000) {
     outError = "Unsupported channel count or sample rate";
     return false;
   }
@@ -220,13 +221,20 @@ bool StreamDecodeBlocks(int sampleRate,
   std::vector<float> buf(static_cast<size_t>(kFftSize) *
                          static_cast<size_t>(channels));
 
+  // Clamp untrusted container frame counts against file size so spoofed headers
+  // cannot cause uint64_t multiplication overflow or absurd seek offsets.
+  constexpr uint64_t kMaxSaneFramesCap = 1ULL << 38;
+  const uint64_t maxFramesForFile =
+      std::min<uint64_t>(fileSizeBytes * 32ULL, kMaxSaneFramesCap);
+  const uint64_t safeTotalFrames =
+      std::min<uint64_t>(estimatedTotalFrames, maxFramesForFile);
+
   // Stride evenly across long tracks without buffering the whole file in RAM.
   uint64_t blockStride = 1;
-  if (estimatedTotalFrames >
-      static_cast<uint64_t>(kFftSize) * kMaxAnalyzedBlocks) {
-    blockStride = std::max<uint64_t>(
-        1, estimatedTotalFrames /
-               (static_cast<uint64_t>(kFftSize) * kMaxAnalyzedBlocks));
+  const uint64_t analyzedWindowFrames =
+      static_cast<uint64_t>(kFftSize) * kMaxAnalyzedBlocks;
+  if (safeTotalFrames > analyzedWindowFrames) {
+    blockStride = std::max<uint64_t>(1, safeTotalFrames / analyzedWindowFrames);
   }
 
   uint64_t blockIndex = 0;
@@ -239,17 +247,21 @@ bool StreamDecodeBlocks(int sampleRate,
       return false;
     }
     if (blockStride > 1 && blockIndex > 0) {
-      const uint64_t targetFrame =
-          static_cast<uint64_t>(acc.blocksAccumulated) * blockStride *
-          static_cast<uint64_t>(kFftSize);
-      if (seekFrame(targetFrame)) {
-        const uint64_t got = readFrames(buf.data(), static_cast<uint64_t>(kFftSize));
-        if (got < static_cast<uint64_t>(kFftSize)) {
-          break;
+      const uint64_t blockOffset =
+          static_cast<uint64_t>(acc.blocksAccumulated) * blockStride;
+      if (blockOffset <= (UINT64_MAX / static_cast<uint64_t>(kFftSize))) {
+        const uint64_t targetFrame =
+            blockOffset * static_cast<uint64_t>(kFftSize);
+        if (targetFrame < safeTotalFrames && seekFrame(targetFrame)) {
+          const uint64_t got =
+              readFrames(buf.data(), static_cast<uint64_t>(kFftSize));
+          if (got < static_cast<uint64_t>(kFftSize)) {
+            break;
+          }
+          acc.PushMonoBlock(buf.data(), kFftSize, channels);
+          blockIndex++;
+          continue;
         }
-        acc.PushMonoBlock(buf.data(), kFftSize, channels);
-        blockIndex++;
-        continue;
       }
     }
     const uint64_t got = readFrames(buf.data(), static_cast<uint64_t>(kFftSize));
@@ -296,6 +308,11 @@ bool AnalyzeAudioTargetCurve(const std::wstring& filePath,
     outError = "File not found or inaccessible";
     return false;
   }
+  if ((attr.dwFileAttributes &
+       (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+    outError = "Path must reference a regular local file";
+    return false;
+  }
   const uint64_t fileSize =
       (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) | attr.nFileSizeLow;
   if (fileSize < 44 || fileSize > kMaxInputBytes) {
@@ -312,7 +329,7 @@ bool AnalyzeAudioTargetCurve(const std::wstring& filePath,
     }
     const bool ok = StreamDecodeBlocks(
         static_cast<int>(wav.sampleRate), static_cast<int>(wav.channels),
-        wav.totalPCMFrameCount,
+        wav.totalPCMFrameCount, fileSize,
         [&](float* dst, uint64_t frames) -> uint64_t {
           return drwav_read_pcm_frames_f32(&wav, frames, dst);
         },
@@ -332,7 +349,7 @@ bool AnalyzeAudioTargetCurve(const std::wstring& filePath,
     }
     const bool ok = StreamDecodeBlocks(
         static_cast<int>(flac->sampleRate), static_cast<int>(flac->channels),
-        flac->totalPCMFrameCount,
+        flac->totalPCMFrameCount, fileSize,
         [&](float* dst, uint64_t frames) -> uint64_t {
           return drflac_read_pcm_frames_f32(flac, frames, dst);
         },
@@ -362,7 +379,7 @@ bool AnalyzeAudioTargetCurve(const std::wstring& filePath,
         (fileSize / 24000ULL) * static_cast<uint64_t>(mp3.sampleRate > 0 ? mp3.sampleRate : 44100);
     const bool ok = StreamDecodeBlocks(
         static_cast<int>(mp3.sampleRate), static_cast<int>(mp3.channels),
-        estFrames,
+        estFrames, fileSize,
         [&](float* dst, uint64_t frames) -> uint64_t {
           return drmp3_read_pcm_frames_f32(&mp3, frames, dst);
         },

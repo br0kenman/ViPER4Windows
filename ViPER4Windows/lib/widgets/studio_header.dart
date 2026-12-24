@@ -285,7 +285,11 @@ class _StudioHeaderState extends State<StudioHeader> {
                 onTap: widget.onToggleSidebar,
               ),
               const SizedBox(width: 8),
-              _buildBrandAndStatus(state, l, isTight),
+              _buildBrandAndStatus(
+                state,
+                l,
+                showSampleRate: !isTight && !showPipelineBadge,
+              ),
               if (showPipelineBadge) ...[
                 const SizedBox(width: 8),
                 AudioPipelineHeaderBadge(
@@ -380,7 +384,11 @@ class _StudioHeaderState extends State<StudioHeader> {
     );
   }
 
-  Widget _buildBrandAndStatus(ViperState state, S l, bool isTight) {
+  Widget _buildBrandAndStatus(
+    ViperState state,
+    S l, {
+    required bool showSampleRate,
+  }) {
     final Color ledColor;
     final String statusTip;
     if (state.apoConnected && state.apoProcessing) {
@@ -438,9 +446,10 @@ class _StudioHeaderState extends State<StudioHeader> {
                 color: AppColors.enabledText,
               ),
             ),
-            if (!isTight) ...[
+            if (showSampleRate) ...[
               const SizedBox(width: 5),
               LockedTextWidth(
+                key: const ValueKey('header_driver_sr_fallback'),
                 sizerSamples: const ['192.0k', 'IDLE'],
                 alignment: Alignment.centerRight,
                 style: const TextStyle(
