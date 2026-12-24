@@ -306,7 +306,7 @@ void main() {
       final s = _makeStats(rms: 0.5);
 
       prefs.vizLoudnessMode = 'RMS: Fast';
-      for (int i = 0; i < 40; i++) {
+      for (int i = 0; i < 60; i++) {
         ctrlFast.ingest(
           stats: _makeStats(rms: 0.5),
           active: true,
@@ -315,11 +315,12 @@ void main() {
           preset: slate,
           sampleRate: 48000.0,
           specTex: null,
+          nowMsOverride: 10000 + i * 16,
         );
       }
 
       prefs.vizLoudnessMode = 'RMS +3: Fast';
-      for (int i = 0; i < 40; i++) {
+      for (int i = 0; i < 60; i++) {
         ctrlPlus3.ingest(
           stats: _makeStats(rms: 0.5),
           active: true,
@@ -328,12 +329,13 @@ void main() {
           preset: slate,
           sampleRate: 48000.0,
           specTex: null,
+          nowMsOverride: 10000 + i * 16,
         );
       }
-      // AES-17 RMS +3 must read ~3.01 dB hotter than raw RMS on identical signal
+      // AES-17 RMS +3 must read exact +3.0103 dB hotter than raw RMS on identical signal
       expect(
         ctrlPlus3.loudnessCurrentDb - ctrlFast.loudnessCurrentDb,
-        closeTo(3.0103, 0.25),
+        closeTo(3.0103, 0.001),
       );
       expect(s.outputRmsL, 0.5);
     });

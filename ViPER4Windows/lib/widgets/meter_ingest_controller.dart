@@ -575,12 +575,13 @@ class MeterIngestController {
     required double sampleRate,
     required SpectrogramTextureController? specTex,
     bool paused = false,
+    int? nowMsOverride,
   }) {
     if (identical(stats, _lastStats) && active == _lastActive) return;
     _lastStats = stats;
     _lastActive = active;
 
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    final int nowMs = nowMsOverride ?? DateTime.now().millisecondsSinceEpoch;
     final double dt = _lastMs == 0
         ? 0.016
         : ((nowMs - _lastMs) / 1000.0).clamp(0.008, 0.10);
