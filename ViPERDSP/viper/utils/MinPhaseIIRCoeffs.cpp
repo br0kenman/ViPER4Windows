@@ -1,6 +1,13 @@
+#ifndef _USE_MATH_DEFINES
+#define _USE_MATH_DEFINES
+#endif
 #include "MinPhaseIIRCoeffs.h"
 #include "../constants.h"
 #include <cmath>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 // Iscle: Verified with the latest version at 13/12/2022
 
