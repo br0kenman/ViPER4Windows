@@ -284,14 +284,16 @@ jobs:
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
           $needInstall = -not $iscc
           if ($iscc) {
-            $ver = (Get-Item $iscc).VersionInfo.ProductVersion
-            Write-Host "Found ISCC.exe version $ver at $iscc"
-            if ([version]($ver -replace '[^0-9\.].*$','') -lt [version]'6.3.0') {
+            $cmplr = Join-Path (Split-Path $iscc) "ISCmplr.dll"
+            $verRaw = if (Test-Path $cmplr) { (Get-Item $cmplr).VersionInfo.ProductVersion } else { (Get-Item $iscc).VersionInfo.ProductVersion }
+            $verClean = ($verRaw -replace '[^0-9\.].*$', '').Trim('.')
+            Write-Host "Found Inno Setup version '$verClean' at $iscc"
+            if ($verClean -match '^\d+\.\d+' -and ([version]$verClean -lt [version]'6.3.0')) {
               $needInstall = $true
             }
           }
           if ($needInstall) {
-            choco install innosetup --version=6.4.3 -y --no-progress
+            choco install innosetup -y --no-progress
             $iscc = @(
               "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
               "C:\Program Files\Inno Setup 6\ISCC.exe"

@@ -53,6 +53,11 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 add_subdirectory("runner")
 
 
+# Desktop Windows does not use Android's transitive `jni` plugin; disable JNI
+# discovery so host JDK architecture (e.g., ARM64 JDK on windows-11-arm) cannot
+# break the Flutter Windows runner build.
+set(CMAKE_DISABLE_FIND_PACKAGE_JNI TRUE)
+
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
