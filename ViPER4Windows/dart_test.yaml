@@ -1,0 +1,3 @@
+tags:
+  hardware:
+    description: Tests requiring a live physical Windows audio endpoint (excluded on headless cloud VMs).

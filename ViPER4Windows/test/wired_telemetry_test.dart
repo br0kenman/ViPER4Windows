@@ -8,22 +8,26 @@ import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/widgets/wired_status_card.dart';
 
 void main() {
-  test('Live Windows MMDevice detection reads wired DAC hardware format', () {
-    final svc = DeviceDetectionService();
-    final info = svc.detectActiveDeviceDetailed();
-    // Print real hardware readout for verification log
-    // ignore: avoid_print
-    print(
-      'LIVE ENDPOINT: name="${info.name}" | wired=${info.isWired} | bus=${info.busLabel} '
-      '| codec=${info.codecLabel} | enum=${info.audioFormatEnum} | sr=${info.sampleRate} Hz '
-      '| bits=${info.validBits}/${info.containerBits} | ch=${info.channels} (${info.channelMaskLabel}) '
-      '| inf=${info.driverInf} | hw=${info.shortHardwareId} | form=${info.formFactorHex}',
-    );
-    expect(info.name.isNotEmpty, isTrue);
-    expect(info.sampleRate, greaterThanOrEqualTo(44100));
-    expect(info.validBits, greaterThanOrEqualTo(16));
-    expect(info.channels, greaterThanOrEqualTo(1));
-  });
+  test(
+    'Live Windows MMDevice detection reads wired DAC hardware format',
+    () {
+      final svc = DeviceDetectionService();
+      final info = svc.detectActiveDeviceDetailed();
+      // Print real hardware readout for verification log
+      // ignore: avoid_print
+      print(
+        'LIVE ENDPOINT: name="${info.name}" | wired=${info.isWired} | bus=${info.busLabel} '
+        '| codec=${info.codecLabel} | enum=${info.audioFormatEnum} | sr=${info.sampleRate} Hz '
+        '| bits=${info.validBits}/${info.containerBits} | ch=${info.channels} (${info.channelMaskLabel}) '
+        '| inf=${info.driverInf} | hw=${info.shortHardwareId} | form=${info.formFactorHex}',
+      );
+      expect(info.name.isNotEmpty, isTrue);
+      expect(info.sampleRate, greaterThanOrEqualTo(44100));
+      expect(info.validBits, greaterThanOrEqualTo(16));
+      expect(info.channels, greaterThanOrEqualTo(1));
+    },
+    tags: const ['hardware'],
+  );
 
   test('Wired-only classification strictly excludes Bluetooth and wireless', () {
     const bt1 = WiredDeviceInfo(

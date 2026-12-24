@@ -234,7 +234,7 @@ jobs:
           flutter pub get
           flutter gen-l10n
           flutter analyze
-          flutter test
+          flutter test --exclude-tags hardware
           Copy-Item -Force "assets\app_icon.ico" "windows\runner\resources\app_icon.ico"
           flutter build windows --release
 
