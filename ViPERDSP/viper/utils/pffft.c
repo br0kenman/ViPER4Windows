@@ -168,7 +168,11 @@ typedef __m128 v4sf;
   ARM NEON support macros
 */
 #elif defined(PFFFT_SIMD_NEON)
-#  include <arm_neon.h>
+#  if defined(_MSC_VER) && (defined(_M_ARM64) || defined(_M_ARM64EC))
+#    include <arm64_neon.h>
+#  else
+#    include <arm_neon.h>
+#  endif
 typedef float32x4_t v4sf;
 #  define SIMD_SZ 4
 #  define VZERO() vdupq_n_f32(0)

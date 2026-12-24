@@ -1437,7 +1437,7 @@ class ViperState extends ChangeNotifier {
     bool apoConnected = true,
     bool apoProcessing = true,
     int apoSampleRate = 192000,
-    String apoVersion = '2.1.0',
+    String apoVersion = '2.1.1',
   }) : _shm = SharedMemoryService(),
        _settings = settings ?? SettingsService.inMemory(),
        _fileManager = fileManager ?? ProfileFileManager.inMemory(),

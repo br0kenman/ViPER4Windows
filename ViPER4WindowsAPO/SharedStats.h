@@ -17,6 +17,7 @@ constexpr uint32_t VIPER_STREAM_FLAG_STD_BUFFER    = 1u << 6; // 0x40: Quantum 5
 constexpr uint32_t VIPER_STREAM_FLAG_DOUBLE64_DSP  = 1u << 7; // 0x80: 64-bit IEEE-754 double internal DSP bus
 constexpr uint32_t VIPER_STREAM_FLAG_SIMD_AVX2     = 1u << 8; // 0x100: Runtime AVX2+FMA3 SIMD tier active
 constexpr uint32_t VIPER_STREAM_FLAG_SIMD_AVX512   = 1u << 9; // 0x200: Runtime AVX-512 SIMD tier active
+constexpr uint32_t VIPER_STREAM_FLAG_SIMD_NEON     = 1u << 10; // 0x400: Native ARM64 NEON SIMD tier active
 
 #pragma pack(push, 1)
 struct ViPERSharedStats {

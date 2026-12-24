@@ -6,15 +6,17 @@ APO_PROJ  = ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj
 ISS_FILE  = Installer\ViPER4Windows.iss
 UI_DIR    = ViPER4Windows
 
-VERSION_NAME ?= 2.1.0
-VERSION_CODE ?= 261225
+VERSION_NAME ?= 2.1.1
+VERSION_CODE ?= 261226
+ARCH         ?= x64
+MSBUILD_PLAT  = $(if $(filter arm64 ARM64,$(ARCH)),ARM64,x64)
 
 .PHONY: all app driver installer clean l10n assets
 
 all: installer
 
 driver:
-	set "CL=/DVERSION_CODE=$(VERSION_CODE) /DVERSION_NAME=\"$(VERSION_NAME)\"" && $(MSBUILD) $(APO_PROJ) /p:Configuration=Release /p:Platform=x64 /m /v:minimal
+	$(MSBUILD) $(APO_PROJ) /p:Configuration=Release /p:Platform=$(MSBUILD_PLAT) /p:ViperVersionCode=$(VERSION_CODE) /p:ViperVersionName=$(VERSION_NAME) /m /v:minimal
 
 l10n:
 	cd $(UI_DIR) && $(FLUTTER) gen-l10n
@@ -27,8 +29,7 @@ app: l10n assets
 	cd $(UI_DIR) && $(FLUTTER) clean && $(FLUTTER) pub get && $(FLUTTER) build windows --release
 
 installer: driver app
-	@powershell -NoProfile -Command "(Get-Content '$(ISS_FILE)') -replace '#define MyAppVersion \".*\"', '#define MyAppVersion \"$(VERSION_NAME)\"' | Set-Content '$(ISS_FILE)'"
-	$(ISCC) $(ISS_FILE)
+	$(ISCC) /DMyArch=$(ARCH) /DMyAppVersion=$(VERSION_NAME) $(ISS_FILE)
 
 clean:
 	cd $(UI_DIR) && $(FLUTTER) clean

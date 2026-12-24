@@ -1,13 +1,40 @@
 #define MyAppName "ViPER4Windows"
-#define MyAppVersion "2.1.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "2.1.1"
+#endif
+#ifndef MyArch
+  #define MyArch "x64"
+#endif
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
+
+#if MyArch == "arm64"
+  #define MyArchLabel "ARM64"
+  #define MyArchAllowed "arm64"
+  #define MyArch64BitMode "arm64"
+  #ifndef MyFlutterBuildDir
+    #define MyFlutterBuildDir "..\ViPER4Windows\build\windows\arm64\runner\Release"
+  #endif
+  #ifndef MyApoDllPath
+    #define MyApoDllPath "..\ViPER4WindowsAPO\build\ARM64\Release\ViPER4WindowsAPO.dll"
+  #endif
+#else
+  #define MyArchLabel "x64"
+  #define MyArchAllowed "x64os"
+  #define MyArch64BitMode "x64os"
+  #ifndef MyFlutterBuildDir
+    #define MyFlutterBuildDir "..\ViPER4Windows\build\windows\x64\runner\Release"
+  #endif
+  #ifndef MyApoDllPath
+    #define MyApoDllPath "..\ViPER4WindowsAPO\build\Release\ViPER4WindowsAPO.dll"
+  #endif
+#endif
 
 [Setup]
 AppId={{D7E3A1B2-5F4C-4D8E-9A6B-3C2D1E0F4A5B}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppVerName={#MyAppName} {#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion} ({#MyArchLabel})
 AppPublisher={#MyAppPublisher}
 AppPublisherURL=https://github.com/br0kenman/ViPER4Windows
 AppSupportURL=https://github.com/br0kenman/ViPER4Windows
@@ -16,21 +43,21 @@ VersionInfoVersion={#MyAppVersion}.0
 VersionInfoProductVersion={#MyAppVersion}.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
-VersionInfoDescription=ViPER4Windows Audio Mastering Workstation Setup
+VersionInfoDescription=ViPER4Windows Audio Mastering Workstation Setup ({#MyArchLabel})
 VersionInfoCopyright=Copyright (C) ViPER4Windows Contributors
-VersionInfoOriginalFileName=ViPER4Windows_Setup.exe
+VersionInfoOriginalFileName=ViPER4Windows_Setup_{#MyArchLabel}.exe
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=..\build\installer
-OutputBaseFilename=ViPER4Windows_Setup
+OutputBaseFilename=ViPER4Windows_Setup_{#MyArchLabel}
 SetupIconFile=..\ViPER4Windows\assets\app_icon.ico
 Compression=zip/9
 SolidCompression=no
 WizardStyle=modern
 PrivilegesRequired=admin
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#MyArchAllowed}
+ArchitecturesInstallIn64BitMode={#MyArch64BitMode}
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 MinVersion=10.0.17763
@@ -45,11 +72,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[Dirs]
+Name: "{commonappdata}\ViPER4Windows"; Permissions: admins-full system-full service-full users-readexec
+
 [Files]
-Source: "..\ViPER4Windows\build\windows\x64\runner\Release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\ViPER4Windows\build\windows\x64\runner\Release\*.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\ViPER4Windows\build\windows\x64\runner\Release\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\ViPER4WindowsAPO\build\Release\ViPER4WindowsAPO.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#MyFlutterBuildDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyFlutterBuildDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyFlutterBuildDir}\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyApoDllPath}"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -68,6 +98,7 @@ const
   SERVICE_CONTROL_STOP = $00000001;
   SERVICE_STOPPED = $00000001;
   SERVICE_RUNNING = $00000004;
+  INVALID_FILE_ATTRIBUTES = $FFFFFFFF;
 
 type
   TServiceStatus = record
@@ -92,6 +123,16 @@ function QueryServiceStatus(hService: THandle; var lpServiceStatus: TServiceStat
   external 'QueryServiceStatus@advapi32.dll stdcall';
 function CloseServiceHandle(hSCObject: THandle): Integer;
   external 'CloseServiceHandle@advapi32.dll stdcall';
+function GetFileAttributesW(lpFileName: string): DWORD;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function IsReparsePointPath(const Path: String): Boolean;
+var
+  Attrs: DWORD;
+begin
+  Attrs := GetFileAttributesW(Path);
+  Result := (Attrs <> INVALID_FILE_ATTRIBUTES) and ((Attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0);
+end;
 
 var
   AudioServiceStopped: Boolean;
@@ -177,7 +218,8 @@ begin
   begin
     try
       repeat
-        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and
+           ((FindRec.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0) then
           DeleteFile(AppDir + '\' + FindRec.Name);
       until not FindNext(FindRec);
     finally
@@ -336,7 +378,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     RegisterAPODriver();
-    // Restart Windows Audio so audiodg.exe loads the new v2.1.0 APO DLL immediately.
+    // Restart Windows Audio so audiodg.exe loads the updated APO DLL immediately.
     StartAudioService();
   end;
 end;
@@ -364,9 +406,9 @@ var
 begin
   UserDir := ExpandConstant('{userappdata}\ViPER4Windows');
   ProgramDataDir := ExpandConstant('{commonappdata}\ViPER4Windows');
-  if DirExists(UserDir) then
+  if DirExists(UserDir) and (not IsReparsePointPath(UserDir)) then
     DelTree(UserDir, True, True, True);
-  if DirExists(ProgramDataDir) then
+  if DirExists(ProgramDataDir) and (not IsReparsePointPath(ProgramDataDir)) then
     DelTree(ProgramDataDir, True, True, True);
 end;
 
@@ -423,4 +465,11 @@ begin
     if RemoveUserDataChosen then
       RemoveUserData();
   end;
+end;
+
+procedure DeinitializeUninstall();
+begin
+  // Safety net: if uninstall aborted after stopping Audiosrv, restore audio service cleanly.
+  if AudioServiceStopped then
+    StartAudioService();
 end;

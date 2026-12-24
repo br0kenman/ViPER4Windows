@@ -207,8 +207,50 @@ std::wstring GetDefaultRecordingsDirWide() {
   return L"C:\\ViPER4Windows Recordings";
 }
 
+bool IsSafeLocalPath(const std::wstring& path) {
+  if (path.size() < 3 || path.size() > 32000) return false;
+  // Require explicit drive root ("X:\...") — reject UNC ("\\server"), device paths ("\\.\"), relative paths.
+  const wchar_t drive = path[0];
+  if (!((drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z'))) return false;
+  if (path[1] != L':' || (path[2] != L'\\' && path[2] != L'/')) return false;
+  for (wchar_t ch : path) {
+    if (ch == L'"' || ch < 0x20 || ch == L'|' || ch == L'<' || ch == L'>' || ch == L'*' || ch == L'?') {
+      return false;
+    }
+  }
+  // Reject ".." path traversal segments.
+  size_t pos = 0;
+  while (pos < path.size()) {
+    size_t next = path.find_first_of(L"\\/", pos);
+    const size_t segLen = (next == std::wstring::npos) ? (path.size() - pos) : (next - pos);
+    if (segLen == 2 && path[pos] == L'.' && path[pos + 1] == L'.') return false;
+    if (next == std::wstring::npos) break;
+    pos = next + 1;
+  }
+  return true;
+}
+
+bool HasReparsePointInExistingPath(const std::wstring& path) {
+  DWORD attrs = GetFileAttributesW(path.c_str());
+  if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    return true;
+  }
+  size_t pos = 3;
+  while (pos < path.size()) {
+    size_t sep = path.find_first_of(L"\\/", pos);
+    std::wstring prefix = (sep == std::wstring::npos) ? path : path.substr(0, sep);
+    DWORD pAttrs = GetFileAttributesW(prefix.c_str());
+    if (pAttrs != INVALID_FILE_ATTRIBUTES && (pAttrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+      return true;
+    }
+    if (sep == std::wstring::npos) break;
+    pos = sep + 1;
+  }
+  return false;
+}
+
 bool EnsureDirectoryTree(const std::wstring& dir) {
-  if (dir.empty()) return false;
+  if (dir.empty() || !IsSafeLocalPath(dir) || HasReparsePointInExistingPath(dir)) return false;
   const int res = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
   return res == ERROR_SUCCESS || res == ERROR_ALREADY_EXISTS || res == ERROR_FILE_EXISTS;
 }
@@ -779,20 +821,33 @@ void RegisterStudioNativeChannels(flutter::BinaryMessenger* messenger, HWND hwnd
             return;
           }
           const std::wstring wPath = Utf8ToWide(pathStr);
-          HINSTANCE rc = nullptr;
+          if (!IsSafeLocalPath(wPath) || HasReparsePointInExistingPath(wPath)) {
+            result->Success(flutter::EncodableValue(false));
+            return;
+          }
+          bool opened = false;
           if (selectFile) {
-            const std::wstring params = L"/select,\"" + wPath + L"\"";
-            rc = ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+            // Use native Shell PIDL API instead of building an explorer.exe command line.
+            PIDLIST_ABSOLUTE pidl = nullptr;
+            if (SUCCEEDED(SHParseDisplayName(wPath.c_str(), nullptr, &pidl, 0, nullptr)) && pidl) {
+              opened = SUCCEEDED(SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0));
+              CoTaskMemFree(pidl);
+            }
           } else {
-            EnsureDirectoryTree(wPath);
-            const DWORD attrs = GetFileAttributesW(wPath.c_str());
-            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            if (!EnsureDirectoryTree(wPath)) {
               result->Success(flutter::EncodableValue(false));
               return;
             }
-            rc = ShellExecuteW(nullptr, L"explore", wPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            const DWORD attrs = GetFileAttributesW(wPath.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+                (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+              result->Success(flutter::EncodableValue(false));
+              return;
+            }
+            HINSTANCE rc = ShellExecuteW(nullptr, L"explore", wPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            opened = reinterpret_cast<INT_PTR>(rc) > 32;
           }
-          result->Success(flutter::EncodableValue(reinterpret_cast<INT_PTR>(rc) > 32));
+          result->Success(flutter::EncodableValue(opened));
         } else if (call.method_name() == "startRecording") {
           std::lock_guard<std::mutex> lock(g_recorder.apiMutex);
           if (g_recorder.starting.load(std::memory_order_acquire) ||
@@ -821,9 +876,21 @@ void RegisterStudioNativeChannels(flutter::BinaryMessenger* messenger, HWND hwnd
             return;
           }
           const std::wstring outPathW = Utf8ToWide(outPathUtf8);
+          auto endsWithWav = [](const std::wstring& s) {
+            if (s.size() < 5) return false;
+            std::wstring tail = s.substr(s.size() - 4);
+            for (wchar_t& c : tail) c = static_cast<wchar_t>(std::towlower(c));
+            return tail == L".wav";
+          };
+          if (!IsSafeLocalPath(outPathW) || !endsWithWav(outPathW) ||
+              HasReparsePointInExistingPath(outPathW)) {
+            result->Error("BAD_ARGS", "Invalid or unsafe WAV outputPath");
+            return;
+          }
           const size_t slash = outPathW.find_last_of(L"\\/");
-          if (slash != std::wstring::npos) {
-            EnsureDirectoryTree(outPathW.substr(0, slash));
+          if (slash != std::wstring::npos && !EnsureDirectoryTree(outPathW.substr(0, slash))) {
+            result->Error("OS_ERROR", "Failed to create output directory");
+            return;
           }
 
           g_recorder.stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);

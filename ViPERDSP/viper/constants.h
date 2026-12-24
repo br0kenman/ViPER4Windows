@@ -8,7 +8,7 @@
 
 #if defined(__arm__)
 #define VIPER_ARCHITECTURE "ARM"
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || defined(_M_ARM64)
 #define VIPER_ARCHITECTURE "ARM64"
 #elif defined(__i386__)
 #define VIPER_ARCHITECTURE "x86"

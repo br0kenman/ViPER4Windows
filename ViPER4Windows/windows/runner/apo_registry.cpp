@@ -152,7 +152,36 @@ namespace
     return true;
   }
 
-  // Take ownership and grant Admin+SYSTEM FullControl on the FxProperties key.
+  bool IsValidGuidBraced(const std::wstring &s)
+  {
+    // Exact format: {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX} (38 chars)
+    if (s.size() != 38 || s.front() != L'{' || s.back() != L'}')
+      return false;
+    for (size_t i = 1; i < 37; ++i)
+    {
+      const wchar_t c = s[i];
+      if (i == 9 || i == 14 || i == 19 || i == 24)
+      {
+        if (c != L'-')
+          return false;
+      }
+      else if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') ||
+                 (c >= L'A' && c <= L'F')))
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool IsValidEndpointId(const std::wstring &id)
+  {
+    // Accept strictly a braced GUID "{...}" (the Render subkey name) with zero path separators.
+    return IsValidGuidBraced(id);
+  }
+
+  // Take ownership and merge Admin+SYSTEM FullControl into FxProperties DACL
+  // without stripping existing LocalService / Users read ACEs.
   LSTATUS RewriteFxPropertiesAcl(const std::wstring &fxPath,
                                  std::wstring *diag)
   {
@@ -180,7 +209,7 @@ namespace
     }
 
     rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, fxPath.c_str(), 0,
-                       WRITE_DAC | KEY_WOW64_64KEY, &key);
+                       READ_CONTROL | WRITE_DAC | KEY_WOW64_64KEY, &key);
     if (rc != ERROR_SUCCESS)
     {
       if (diag)
@@ -188,11 +217,21 @@ namespace
       LocalFree(adminSid);
       return rc;
     }
+    PACL oldDacl = nullptr;
+    PSECURITY_DESCRIPTOR pSd = nullptr;
+    if (GetSecurityInfo(key, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION,
+                        nullptr, nullptr, &oldDacl, nullptr, &pSd) !=
+        ERROR_SUCCESS)
+    {
+      oldDacl = nullptr;
+      pSd = nullptr;
+    }
+
     PSID systemSid = nullptr;
     ConvertStringSidToSidW(L"S-1-5-18", &systemSid);
     EXPLICIT_ACCESS_W ea[2] = {};
     ea[0].grfAccessPermissions = KEY_ALL_ACCESS;
-    ea[0].grfAccessMode = SET_ACCESS;
+    ea[0].grfAccessMode = GRANT_ACCESS;
     ea[0].grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
     ea[0].Trustee.TrusteeForm = TRUSTEE_IS_SID;
     ea[0].Trustee.TrusteeType = TRUSTEE_IS_GROUP;
@@ -201,7 +240,7 @@ namespace
     ea[1].Trustee.ptstrName = static_cast<LPWCH>(systemSid);
     ea[1].Trustee.TrusteeType = TRUSTEE_IS_USER;
     PACL acl = nullptr;
-    rc = SetEntriesInAclW(2, ea, nullptr, &acl);
+    rc = SetEntriesInAclW(2, ea, oldDacl, &acl);
     if (rc != ERROR_SUCCESS)
     {
       if (diag)
@@ -211,7 +250,7 @@ namespace
     {
       rc = SetSecurityInfo(
           key, SE_REGISTRY_KEY,
-          DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+          DACL_SECURITY_INFORMATION,
           nullptr, nullptr, acl, nullptr);
       if (rc != ERROR_SUCCESS && diag)
       {
@@ -220,6 +259,8 @@ namespace
     }
     if (acl)
       LocalFree(acl);
+    if (pSd)
+      LocalFree(pSd);
     RegCloseKey(key);
     LocalFree(adminSid);
     LocalFree(systemSid);
@@ -448,6 +489,11 @@ namespace
       }
       std::string endpointIdNarrow = std::get<std::string>(it->second);
       std::wstring endpointId = Widen(endpointIdNarrow);
+      if (!IsValidEndpointId(endpointId))
+      {
+        shared->Error("ArgError", "invalid endpointId format");
+        return;
+      }
       bool isRegister = (method == "registerEndpoint");
       std::thread([shared, endpointId, isRegister]()
                   {

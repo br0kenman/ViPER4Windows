@@ -42,8 +42,15 @@ target_include_directories(${BINARY_NAME} PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../../../ViPERDSP/viper/effects/eel"
 )
 
-# Require admin elevation (UAC prompt on launch)
+# Require admin elevation (UAC prompt on launch) and binary exploit mitigations
 set_target_properties(${BINARY_NAME} PROPERTIES LINK_FLAGS "/MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\"")
+if(MSVC)
+  target_compile_options(${BINARY_NAME} PRIVATE /GS /guard:cf)
+  target_link_options(${BINARY_NAME} PRIVATE /GUARD:CF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /DEPENDENTLOADFLAG:0x800)
+  if(CMAKE_VS_PLATFORM_NAME STREQUAL "x64" OR (NOT CMAKE_VS_PLATFORM_NAME AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$"))
+    target_link_options(${BINARY_NAME} PRIVATE /CETCOMPAT)
+  endif()
+endif()
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

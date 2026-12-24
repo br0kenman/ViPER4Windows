@@ -58,9 +58,8 @@ struct ScopedStdoutSink {
     ~ScopedStdoutSink() { g_activeStdoutSink = prev; }
 };
 
-// Block raw filesystem I/O built-ins inside audiodg.exe real-time APO scripts
-// to prevent blocking UNC/device stalls, SMB credential leaks, and arbitrary
-// file reads under LocalService.
+// Block unsafe OS, filesystem, concurrency, dynamic-eval, and raw-pointer-in-RAM
+// built-ins inside audiodg.exe real-time APO scripts.
 const char *ValidateApoEelFunction(const char *fnName, void *) {
     if (!fnName) return nullptr;
 #ifdef _WIN32
@@ -68,13 +67,38 @@ const char *ValidateApoEelFunction(const char *fnName, void *) {
 #else
     auto eqi = [](const char *a, const char *b) { return strcasecmp(a, b) == 0; };
 #endif
-    if (eqi(fnName, "importFLTFromFile") ||
-        eqi(fnName, "importBinaryDoubleFromFile") ||
-        eqi(fnName, "decodeFLACFromFile") ||
-        eqi(fnName, "decodeWavFromFile") ||
-        eqi(fnName, "writeWavToFile") ||
-        eqi(fnName, "evalFile")) {
-        return "Direct filesystem I/O built-ins are disabled inside real-time APO Liveprog scripts; use inline string/memory imports instead.";
+    static constexpr const char *kBlockedBuiltins[] = {
+        // Direct file I/O (UNC/SMB credential leak, arbitrary read/write, RT stalls)
+        "importFLTFromFile",
+        "importBinaryDoubleFromFile",
+        "decodeFLACFromFile",
+        "decodeWavFromFile",
+        "writeWavToFile",
+        "evalFile",
+        "base64_encodeF2F",
+        "base64_decodeF2F",
+        // OS / process mutation / blocking / dynamic code execution
+        "ls",
+        "cd",
+        "sleep",
+        "eval",
+        // Unguarded OS thread spawning outside SEH containment
+        "ThreadInit",
+        "ThreadCreate",
+        "ThreadJoin",
+        "ThreadMutexLock",
+        "ThreadMutexUnlock",
+        // Raw C pointers / function pointers stored in script-writable EEL RAM or unchecked slots
+        "movingMinMaxInit",
+        "movingMinMaxProcess",
+        "movingMedianInit",
+        "movingMedianProcess",
+        "DeleteSlot",
+    };
+    for (const char *blocked : kBlockedBuiltins) {
+        if (eqi(fnName, blocked)) {
+            return "Function is disabled inside the real-time APO Liveprog sandbox.";
+        }
     }
     return nullptr;
 }

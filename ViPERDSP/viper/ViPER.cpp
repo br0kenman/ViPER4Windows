@@ -10,6 +10,9 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#if defined(_MSC_VER)
+#pragma comment(lib, "advapi32.lib")
+#endif
 #include <sddl.h>
 
 namespace {
@@ -89,7 +92,8 @@ ViPER::ViPER() :
     SECURITY_ATTRIBUTES sa;
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = FALSE;
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorA("D:(A;OICI;GA;;;WD)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL)) {
+    // Restrict Stats_v4 SHM to SYSTEM (full), Administrators (RW), and LocalService/audiodg (RW).
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorA("D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;LS)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL)) {
         statsMapHandle = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, sizeof(ViPERSharedStats), VIPER_STATS_SHM_NAME);
         LocalFree(sa.lpSecurityDescriptor);
     } else {
@@ -97,7 +101,7 @@ ViPER::ViPER() :
     }
 
     if (statsMapHandle) {
-        sharedStats = (ViPERSharedStats*)MapViewOfFile(statsMapHandle, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ViPERSharedStats));
+        sharedStats = (ViPERSharedStats*)MapViewOfFile(statsMapHandle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(ViPERSharedStats));
     }
 
     QueryPerformanceFrequency(&this->perfFreq);
@@ -739,8 +743,6 @@ calc_stats:
                 const double sr = (this->samplingRate >= 8000u) ? (double)this->samplingRate : 48000.0;
                 const double aRms = 1.0 - exp(-1.0 / (0.050 * sr));
                 const double aVu = 1.0 - exp(-1.0 / (0.300 * sr));
-                const double aMom = 1.0 - exp(-1.0 / (0.400 * sr));
-                const double aShort = 1.0 - exp(-1.0 / (3.000 * sr));
                 const double aCorr = 1.0 - exp(-1.0 / (0.180 * sr));
                 const double aEng = 1.0 - exp(-1.0 / (0.060 * sr));
                 // Keep ~5.3 ms stereometer/oscilloscope visual time window across
@@ -1116,6 +1118,9 @@ void ViPER::UpdateStreamTelemetry(
         (sampleRate > 0u) ? (static_cast<double>(quantumFrames) * 1000.0 / static_cast<double>(sampleRate)) : 10.0;
     uint32_t flags = VIPER_STREAM_FLAG_FLOAT32_MIX | VIPER_STREAM_FLAG_DOUBLE64_DSP;
     switch (SimdDouble::DetectSimdTier()) {
+        case SimdDouble::SimdTier::Neon:
+            flags |= VIPER_STREAM_FLAG_SIMD_NEON;
+            break;
         case SimdDouble::SimdTier::Avx512:
             flags |= VIPER_STREAM_FLAG_SIMD_AVX512;
             break;

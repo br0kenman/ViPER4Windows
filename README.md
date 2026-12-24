@@ -1,15 +1,15 @@
-# ViPER4Windows v2.1.0 (Studio Console Edition)
+# ViPER4Windows v2.1.1 (Studio Console Edition)
 
 <p align="center">
   <strong>System-Wide 64-bit Windows Audio Processing Object (APO) & 64-bit Double-Precision Pro-Audio Mastering DSP Console</strong><br>
-  <em>An open-source modification unifying ViPER4Windows / ViPERDSP, JDSP4Linux (JamesDSP), DDCToolbox, EEL_VM, libMultivariateOpt, Open-DSP-Toolbox, AutoEq / AutoEq.app, and 64-bit IEEE-754 double-precision SIMD DSP design inspired by equalizerAPO64 inside a self-contained 64-bit Windows MFX APO (`ViPER4WindowsAPO.dll`, zero external runtime DLLs) paired with a DAW-grade Flutter desktop console (`ViPER4Windows.exe`).</em>
+  <em>An open-source modification unifying ViPER4Windows / ViPERDSP, JDSP4Linux (JamesDSP), DDCToolbox, EEL_VM, libMultivariateOpt, Open-DSP-Toolbox, AutoEq / AutoEq.app, and 64-bit IEEE-754 double-precision SIMD DSP design inspired by equalizerAPO64 inside a self-contained 64-bit Windows MFX APO (`ViPER4WindowsAPO.dll`, zero external runtime DLLs, x64 Universal + Native ARM64) paired with a DAW-grade Flutter desktop console (`ViPER4Windows.exe`).</em>
 </p>
 
 <p align="center">
-  <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows">
+  <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64%20%2B%20ARM64-0078D4?style=flat-square&logo=windows">
   <img alt="DSP Engine" src="https://img.shields.io/badge/DSP-64--bit%20Float64%20C%2B%2B20%20SIMD-1E293B?style=flat-square&logo=cplusplus">
   <img alt="Desktop UI" src="https://img.shields.io/badge/GUI-Flutter%20Windows-02569B?style=flat-square&logo=flutter">
-  <img alt="Version" src="https://img.shields.io/badge/Release-v2.1.0%20(Build%20261225)-22C55E?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/Release-v2.1.1%20(Build%20261226)-22C55E?style=flat-square">
   <img alt="Hi-Res DAC" src="https://img.shields.io/badge/Hi--Res%20DAC-32--bit%20%2F%20768%20kHz-FF0000?style=flat-square">
 </p>
 
@@ -123,9 +123,9 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 ┌──────────────────────────────────────────────────────────────────────────────────┐
 │  ViPER4WindowsAPO.dll (64-bit Windows MFX COM APO inside audiodg.exe)            │
 │  • End-to-End 64-bit IEEE-754 Double Internal DSP Bus (44.1 kHz – 768 kHz)       │
-│  • Runtime-Dispatched SIMD Kernels: SSE2 / AVX2+FMA3 / AVX-512 (Zero ISA Leak)   │
+│  • Runtime-Dispatched SIMD Kernels: SSE2 / AVX2+FMA3 / AVX-512 / ARM64 NEON     │
 │  • Self-Contained DoubleFft + PConvDouble (Tail-MAC Cache + 10ms Cosine Swap)    │
-│  • Zero External Runtime DLLs • /fp:precise • Scoped FTZ/DAZ Denormal Guard      │
+│  • Zero External Runtime DLLs • /fp:precise • /guard:cf • Scoped FTZ/DAZ Guard   │
 │  • MMCSS "Audio" Priority Watcher • Deferred Probe Init • Zero RT Heap Allocs    │
 │  • x64 SEH + File-I/O Sandbox for EEL2 Liveprog Scripts (32-bit Float EEL_VM)    │
 │  • 4× True-Peak ISP Limiter + 53-bit Shaped Dither • 8-Stage Signal Chain        │
@@ -136,12 +136,22 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 
 ## Key Features
 
-### 0. End-to-End 64-bit IEEE-754 Double-Precision DSP & Runtime SIMD (`v2.1.0`)
+### 0. End-to-End 64-bit IEEE-754 Double-Precision DSP, Universal x64 SIMD & Native ARM64 (`v2.1.1`)
 - **Full 64-bit `double` Internal Audio Pipeline**: WASAPI 32-bit `float` frames are widened to 64-bit IEEE-754 `double` at APO entry via SIMD, processed across all 30 DSP modules & utilities (Parametric EQ, ViPER-DDC, DynamicEQ, ArbEQ, Convolver, VHE, FET Compressor, 5-Band MBC, Reverberation, Tube/AnalogX, Bass/Clarity, Limiter, etc.) with `-300+ dB` internal quantization headroom (verified `< -160 dBFS` noise floor across extreme `-30 dB -> 10-band high-Q PEQ @ 192 kHz -> +30 dB` gain staging), and narrowed back to 32-bit `float` at WASAPI output.
-- **Runtime-Dispatched SSE2 / AVX2+FMA3 / AVX-512 SIMD**: Full CPUID + OS `XCR0` detection selects the highest safe SIMD tier at runtime with isolated per-file `/arch:AVX2` + `/GL-` and `/arch:AVX512` + `/GL-` translation units (zero VEX/EVEX instruction leakage into SSE2 code paths; safe on every x64 CPU from Core 2 / Nehalem to Zen 4 / Tiger Lake+).
-- **Self-Contained 64-bit `DoubleFft` & `PConvDouble`**: Pure C++20 64-bit real FFT and zero-latency partitioned overlap-save convolver with planar FMA complex MAC, invariant `tailAccum` partition caching, adaptive partition sizing (`512..4096`), 64-bit Lanczos-3 IR resampling, and a 10 ms zero-RT-free cosine crossfade swap on live IR switching — with **zero external runtime DLLs** (`libfftw3`, `libsndfile`, `muparserx` not needed).
+- **Universal x64 Runtime SIMD Dispatch + Native ARM64 NEON**:
+  - **x64 Universal build** (`ViPER4Windows_Setup_x64.exe` / `ViPER4Windows_Portable_x64.zip`): single binary with full CPUID + OS `XCR0` runtime detection and isolated per-file `/arch:AVX2` + `/GL-` and `/arch:AVX512` + `/GL-` translation units (zero VEX/EVEX instruction leakage into SSE2 code paths). Automatically selects the fastest safe ISA on every CPU with zero risk of choosing the wrong installer.
+  - **Native ARM64 build** (`ViPER4Windows_Setup_ARM64.exe` / `ViPER4Windows_Portable_ARM64.zip`): compiled natively for Windows on ARM (`audiodg.exe` ARM64) with hand-tuned 64-bit `float64x2_t` AArch64 NEON + FMA (`vfmaq_f64`/`vfmsq_f64`) kernels across audio bus conversion, FFT butterflies, complex planar MAC, `MultiBiquad`, and `ViPERDDC`.
+
+| Build Package | Active SIMD Tier | Supported CPUs |
+| :--- | :--- | :--- |
+| **`x64` Universal** *(auto-dispatched)* | **AVX-512** | Intel 9th–11th Gen (Rocket/Tiger/Ice Lake & Xeon/HEDT with AVX-512; disabled on Intel 12th Gen+ consumer CPUs), AMD Ryzen 7000+ (Zen 4 / Zen 5+) |
+| **`x64` Universal** *(auto-dispatched)* | **AVX2 + FMA3** | Intel 4th Gen Haswell (2013) onwards (including 12th–15th Gen / Core Ultra), AMD Excavator (2015) & Ryzen 1000–5000+ |
+| **`x64` Universal** *(auto-dispatched)* | **SSE2** *(automatic fallback)* | Pre-2013 Intel x64 CPUs, AMD Piledriver / Bulldozer, or VMs without full AVX2+BMI2+FMA3/XCR0 |
+| **`ARM64` Native** | **ARM64 NEON (`float64x2_t` + FMA)** | Windows 11 on ARM (Qualcomm Snapdragon X Elite / X Plus / 8cx, Apple Silicon VMs, ARM64 laptops) |
+
+- **Self-Contained 64-bit `DoubleFft` & `PConvDouble`**: Pure C++20 64-bit real FFT and zero-latency partitioned overlap-save convolver with planar FMA complex MAC, invariant `tailAccum` partition caching, adaptive partition sizing (`512..4096`), 64-bit Lanczos-3 IR resampling, and a 10 ms zero-RT-free cosine crossfade swap on live IR switching, with **zero external runtime DLLs** (`libfftw3`, `libsndfile`, `muparserx` not needed).
 - **2×2 Mid/Side Linear-Phase FIR EQ**: Zero-RT-allocation 64-bit overlap-add Linear-Phase Parametric EQ with fused `[H_LL, H_LR; H_RL, H_RR]` M/S matrix convolution and off-RT kernel rebuild.
-- **Live Pipeline Telemetry & Honest EEL_VM Scope**: `Driver Status -> Active Audio Pipeline` reports live `Internal DSP` precision and active SIMD tier (`FLOAT64_DSP | AVX512` / `AVX2+FMA` / `SSE2`). Note: `Liveprog` user `.eel` scripts continue executing inside the 32-bit float `EEL_VM` (`NSEEL_VM_regvar`) SEH sandbox with clean `double <-> float` boundary conversion and finite-value clamping.
+- **Live Pipeline Telemetry & Honest EEL_VM Scope**: `Driver Status -> Active Audio Pipeline` reports live `Internal DSP` precision and active SIMD tier (`FLOAT64_DSP | AVX512` / `AVX2+FMA` / `SSE2` / `NEON`). Note: `Liveprog` user `.eel` scripts continue executing inside the 32-bit float `EEL_VM` (`NSEEL_VM_regvar`) SEH sandbox with clean `double <-> float` boundary conversion and finite-value clamping.
 
 ### 1. Mastering Equalizer Suite (Zero-Latency / Natural 2× OS / Linear FIR)
 - **3 Selectable Phase Engines**: Classic Minimum-Phase (`0 ms`), **Natural-Phase 2× Oversampled**, and **Linear-Phase 1024-tap Symmetric FIR**.
@@ -197,12 +207,12 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 ## Installation (End Users)
 
 ### Option A: Windows Installer (Recommended)
-1. Download **`ViPER4Windows_Setup.exe`** from Releases (or build locally under `build\installer\`).
+1. Download **`ViPER4Windows_Setup_x64.exe`** (for Intel/AMD 64-bit PCs — automatically dispatches AVX-512 / AVX2+FMA / SSE2) or **`ViPER4Windows_Setup_ARM64.exe`** (for Windows 11 on ARM64 devices) from Releases.
 2. Run as **Administrator**: the installer cleanly stops `Audiosrv`, waits for `audiodg.exe` exit, installs `ViPER4WindowsAPO.dll`, registers the COM MFX APO, and restarts `Audiosrv`.
 3. Launch **ViPER4Windows**, open **Driver Status**, and register your playback endpoints (Headphones / Speakers).
 
 ### Option B: Portable ZIP
-1. Extract **`ViPER4Windows_Portable.zip`** to any folder.
+1. Extract **`ViPER4Windows_Portable_x64.zip`** (or **`ViPER4Windows_Portable_ARM64.zip`** on Windows on ARM) to any folder.
 2. Run **`ViPER4Windows.exe`** as Administrator once to register `ViPER4WindowsAPO.dll` via native Win32 FFI (`Driver Status` / `Devices`).
 
 ---
@@ -210,7 +220,7 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 ## Building from Source
 
 ### Prerequisites
-- **Windows 10 (1809+) / Windows 11 (x64)**
+- **Windows 10 (1809+) / Windows 11 (x64 or ARM64)**
 - **Visual Studio 2022 or newer** (*Desktop development with C++*, MSVC v143+ & Windows SDK)
 - **Flutter SDK** (`3.41+` / Dart `3.11+` with Windows desktop enabled)
 - **Inno Setup 6** (`ISCC.exe`) for building the Windows installer
@@ -218,11 +228,10 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 ### Build Commands (PowerShell)
 
 ```powershell
-# 1. Build 64-bit C++20 APO Driver DLL (Release|x64)
-# Adjust MSBuild.exe path to your Visual Studio installation (vswhere / 2022 / 2026)
+# 1. Build 64-bit C++20 APO Driver DLL (Release|x64 or Release|ARM64)
 $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
   -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
-$env:CL = '/DVERSION_CODE=261225 /DVERSION_NAME=\"2.1.0\"'
+$env:CL = '/DVERSION_CODE=261226 /DVERSION_NAME=\"2.1.1\"'
 & $msbuild "ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj" /p:Configuration=Release /p:Platform=x64 /m /v:minimal
 
 # 2. Analyze, Test (200+ unit & widget tests) & Build Flutter Windows Desktop Release
@@ -234,8 +243,8 @@ flutter build windows --release
 Set-Location ..
 
 # 3. Compile Windows Installer (.exe)
-& "$env:LOCALAPPDATA\Programs\Inno\ISCC.exe" "Installer\ViPER4Windows.iss"
-# Output: build\installer\ViPER4Windows_Setup.exe
+& "$env:LOCALAPPDATA\Programs\Inno\ISCC.exe" /DMyArch=x64 /DMyAppVersion=2.1.1 "Installer\ViPER4Windows.iss"
+# Output: build\installer\ViPER4Windows_Setup_x64.exe
 ```
 
 ---

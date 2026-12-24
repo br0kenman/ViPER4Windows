@@ -1,0 +1,328 @@
+name: Build & Verify ViPER4Windows (x64 Universal + ARM64 Native)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VERSION_NAME: "2.1.1"
+  VERSION_CODE: "261226"
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            os: windows-2025
+            arch: x64
+            arch_label: x64
+            msbuild_platform: x64
+            msvc_arch: x64
+            pe_machine: "8664"
+            flutter_arch: x64
+          - label: windows-arm64
+            os: windows-11-arm
+            arch: arm64
+            arch_label: ARM64
+            msbuild_platform: ARM64
+            msvc_arch: arm64
+            pe_machine: "AA64"
+            flutter_arch: x64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Configure MSVC Developer Environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Build ViPER4WindowsAPO.dll (${{ matrix.msbuild_platform }})
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -products * -latest -property installationPath
+          $toolset = "v143"
+          if ($vsPath -and (Test-Path (Join-Path $vsPath "MSBuild\Microsoft\VC\v180"))) {
+            $toolset = "v145"
+          } elseif ($vsPath -and (Test-Path (Join-Path $vsPath "MSBuild\Microsoft\VC\v170"))) {
+            $toolset = "v143"
+          }
+          Write-Host "Using PlatformToolset=$toolset Platform=${{ matrix.msbuild_platform }}"
+
+          msbuild "ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj" `
+            /p:Configuration=Release `
+            /p:Platform=${{ matrix.msbuild_platform }} `
+            /p:PlatformToolset=$toolset `
+            /p:ViperVersionCode=$($env:VERSION_CODE) `
+            /p:ViperVersionName=$($env:VERSION_NAME) `
+            /m /v:minimal
+
+          $dllPath = if ("${{ matrix.msbuild_platform }}" -eq "ARM64") {
+            "ViPER4WindowsAPO\build\ARM64\Release\ViPER4WindowsAPO.dll"
+          } else {
+            "ViPER4WindowsAPO\build\Release\ViPER4WindowsAPO.dll"
+          }
+          if (-not (Test-Path $dllPath)) {
+            throw "Built APO DLL missing at $dllPath"
+          }
+          echo "APO_DLL_PATH=$dllPath" >> $env:GITHUB_ENV
+
+      - name: Verify APO PE Machine, Mitigations, Imports, ISA Isolation & Runtime Load
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dll = (Resolve-Path $env:APO_DLL_PATH).Path
+
+          # 1. Verify PE machine matches target architecture (0x8664 x64 / 0xAA64 ARM64)
+          $bytes = [System.IO.File]::ReadAllBytes($dll)
+          $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+          $machineHex = $machine.ToString("X4")
+          Write-Host "PE Machine=$machineHex (expected ${{ matrix.pe_machine }}) Size=$($bytes.Length)"
+          if ($machineHex -ne "${{ matrix.pe_machine }}") {
+            throw "PE machine mismatch: got $machineHex, expected ${{ matrix.pe_machine }}"
+          }
+
+          # 2. Verify Control Flow Guard (+ CET compatible on x64)
+          $hdrs = dumpbin /headers $dll
+          if (-not ($hdrs | Select-String -SimpleMatch 'Control Flow Guard')) {
+            throw "Control Flow Guard missing from $dll"
+          }
+          if ("${{ matrix.arch }}" -eq "x64" -and -not ($hdrs | Select-String -SimpleMatch 'CET compatible')) {
+            throw "CET compatible flag missing from x64 $dll"
+          }
+          Write-Host "PE exploit mitigations (CFG / CET) verified OK."
+
+          # 3. Verify zero external non-Windows runtime DLL dependencies
+          $imports = dumpbin /dependents $dll
+          $dllDeps = $imports | Select-String -Pattern '^\s+([A-Za-z0-9_\-\.]+\.dll)\s*$' | ForEach-Object {
+            $_.Matches[0].Groups[1].Value.ToUpperInvariant()
+          }
+          Write-Host "DLL Dependents: $($dllDeps -join ', ')"
+          $allowed = @('KERNEL32.DLL', 'ADVAPI32.DLL', 'OLE32.DLL', 'OLEAUT32.DLL', 'AVRT.DLL', 'USER32.DLL', 'NTDLL.DLL')
+          foreach ($dep in $dllDeps) {
+            if ($allowed -notcontains $dep) {
+              throw "Unexpected external DLL dependency in APO: $dep"
+            }
+          }
+
+          # 4. Verify LoadLibraryW + COM exports on native host hardware
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class ApoSmoke {
+              [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+              public static extern IntPtr LoadLibraryW(string path);
+              [DllImport("kernel32.dll", SetLastError=true)]
+              public static extern bool FreeLibrary(IntPtr h);
+              [DllImport("kernel32.dll", CharSet=CharSet.Ansi, SetLastError=true)]
+              public static extern IntPtr GetProcAddress(IntPtr h, string proc);
+          }
+          "@
+          $h = [ApoSmoke]::LoadLibraryW($dll)
+          if ($h -eq [IntPtr]::Zero) {
+            throw "LoadLibraryW failed on $dll (err=$([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+          }
+          foreach ($exp in @('DllGetClassObject', 'DllCanUnloadNow', 'DllRegisterServer', 'DllUnregisterServer')) {
+            $p = [ApoSmoke]::GetProcAddress($h, $exp)
+            if ($p -eq [IntPtr]::Zero) {
+              [ApoSmoke]::FreeLibrary($h) | Out-Null
+              throw "Missing COM export: $exp"
+            }
+          }
+          [ApoSmoke]::FreeLibrary($h) | Out-Null
+          Write-Host "Native LoadLibraryW + COM exports verified OK."
+
+          # 5. x64 only: fail-closed ISA isolation check on non-/GL SimdDouble.obj
+          if ("${{ matrix.arch }}" -eq "x64") {
+            $simdObj = "ViPER4WindowsAPO\build\int\ViPER4WindowsAPO\x64\Release\SimdDouble.obj"
+            if (-not (Test-Path $simdObj)) { throw "SimdDouble.obj not found at $simdObj" }
+            $dis = dumpbin /disasm $simdObj
+            if (-not ($dis | Select-String -SimpleMatch 'v4w_simd_f32_to_f64_sse2') -or
+                -not ($dis | Select-String -Pattern '\b(cvtps2pd|mulsd|mulpd|addpd)\b')) {
+              throw "dumpbin /disasm produced no native x64 code for SimdDouble.obj (check /GL-)"
+            }
+            $badInsts = $dis | Select-String -Pattern '\b(vmov|vadd|vsub|vmul|vfmadd|vfmsub|vfnmadd|vcvt|vxor|vzeroupper|ymm[0-9]|zmm[0-9])\b'
+            if ($badInsts) {
+              $badInsts | Select-Object -First 10 | ForEach-Object { Write-Host $_.Line }
+              throw "ISA leak detected in SimdDouble.obj!"
+            }
+            Write-Host "x64 ISA isolation verified (fail-closed): zero VEX/EVEX instructions in SimdDouble.obj."
+          }
+
+      - name: Compile & Run Native C++ SIMD / DSP / Security / RT Verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path build\cpp_test | Out-Null
+
+          $commonFlags = @('/nologo', '/std:c++20', '/O2', '/fp:precise', '/EHsc', '/MT', '/DNOMINMAX', '/D_USE_MATH_DEFINES', '/DCUSTOM_CMD',
+            '/I.', '/IViPERDSP', '/IViPERDSP\viper', '/IViPERDSP\include')
+
+          $cFiles = @(
+            'ViPERDSP\viper\utils\pffft.c'
+          ) + (Get-ChildItem 'ViPERDSP\viper\effects\eel' -Filter '*.c' -Recurse | ForEach-Object { $_.FullName })
+
+          $cppFiles = @(
+            'tests\cpp\verify_simd_dsp.cpp',
+            'ViPERDSP\viper\ViPER.cpp',
+            'ViPERDSP\viper\utils\simd\SimdDouble.cpp'
+          ) + (Get-ChildItem 'ViPERDSP\viper\effects' -Filter '*.cpp' | ForEach-Object { $_.FullName }) +
+            (Get-ChildItem 'ViPERDSP\viper\utils' -Filter '*.cpp' | Where-Object { $_.Name -ne 'PConvSingle.cpp' } | ForEach-Object { $_.FullName })
+
+          $objs = [System.Collections.Generic.List[string]]::new()
+          $idx = 0
+          foreach ($f in $cFiles) {
+            $obj = "build\cpp_test\c_$idx.obj"
+            cl /nologo /O2 /fp:precise /MT /DNOMINMAX /D_USE_MATH_DEFINES /DCUSTOM_CMD /IViPERDSP /IViPERDSP\viper /IViPERDSP\include /c "$f" "/Fo$obj"
+            $objs.Add($obj)
+            $idx++
+          }
+          foreach ($f in $cppFiles) {
+            $obj = "build\cpp_test\cpp_$idx.obj"
+            cl @commonFlags /c "$f" "/Fo$obj"
+            $objs.Add($obj)
+            $idx++
+          }
+          if ("${{ matrix.arch }}" -eq "x64") {
+            cl @commonFlags /arch:AVX2 /GL- /c "ViPERDSP\viper\utils\simd\SimdDoubleAvx2.cpp" "/Fobuild\cpp_test\simd_avx2.obj"
+            $objs.Add("build\cpp_test\simd_avx2.obj")
+            cl @commonFlags /arch:AVX512 /GL- /c "ViPERDSP\viper\utils\simd\SimdDoubleAvx512.cpp" "/Fobuild\cpp_test\simd_avx512.obj"
+            $objs.Add("build\cpp_test\simd_avx512.obj")
+          }
+
+          Set-Content -Path "build\cpp_test\objs.rsp" -Value ($objs -join "`r`n") -Encoding ASCII
+          link /nologo /OUT:build\cpp_test\verify_simd_dsp.exe "@build\cpp_test\objs.rsp" advapi32.lib
+          & build\cpp_test\verify_simd_dsp.exe
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: 'stable'
+          architecture: ${{ matrix.flutter_arch }}
+
+      - name: Analyze, Test & Build Flutter Desktop App
+        shell: pwsh
+        working-directory: ViPER4Windows
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # Clear msvc-dev-cmd cross/target vars so Flutter's CMake Visual Studio generator
+          # resolves its own target platform cleanly without ARM64/x64 LIB/Platform collisions.
+          Remove-Item Env:\Platform, Env:\VSCMD_ARG_TGT_ARCH, Env:\LIB, Env:\INCLUDE -ErrorAction SilentlyContinue
+
+          flutter --version
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter gen-l10n
+          flutter analyze
+          flutter test
+          Copy-Item -Force "assets\app_icon.ico" "windows\runner\resources\app_icon.ico"
+          flutter build windows --release
+
+      - name: Locate Flutter Release Directory & Package Portable ZIP + Inno Installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $candidates = if ("${{ matrix.arch }}" -eq "arm64") {
+            @("ViPER4Windows\build\windows\arm64\runner\Release", "ViPER4Windows\build\windows\x64\runner\Release")
+          } else {
+            @("ViPER4Windows\build\windows\x64\runner\Release")
+          }
+          $flutterDir = $null
+          foreach ($c in $candidates) {
+            if (Test-Path (Join-Path $c "ViPER4Windows.exe")) {
+              $flutterDir = (Resolve-Path $c).Path
+              break
+            }
+          }
+          if (-not $flutterDir) { throw "Could not find built ViPER4Windows.exe in $($candidates -join ', ')" }
+          $exeBytes = [System.IO.File]::ReadAllBytes((Join-Path $flutterDir "ViPER4Windows.exe"))
+          $exeMachine = [BitConverter]::ToUInt16($exeBytes, [BitConverter]::ToInt32($exeBytes, 0x3C) + 4).ToString("X4")
+          Write-Host "Flutter Release Dir: $flutterDir (ViPER4Windows.exe PE Machine=$exeMachine)"
+
+          $apoDll = (Resolve-Path $env:APO_DLL_PATH).Path
+          $outDir = (New-Item -ItemType Directory -Force -Path "build\release_assets").FullName
+
+          # Package Portable ZIP
+          $stageDir = Join-Path $outDir "portable_stage_${{ matrix.arch_label }}"
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item -Path (Join-Path $flutterDir "*") -Destination $stageDir -Recurse -Force
+          Copy-Item -Path $apoDll -Destination (Join-Path $stageDir "ViPER4WindowsAPO.dll") -Force
+
+          $zipPath = Join-Path $outDir "ViPER4Windows_Portable_${{ matrix.arch_label }}.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+          Remove-Item -Recurse -Force $stageDir
+
+          # Locate or install Inno Setup >= 6.3 (required for ArchitecturesAllowed=x64os)
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $needInstall = -not $iscc
+          if ($iscc) {
+            $ver = (Get-Item $iscc).VersionInfo.ProductVersion
+            Write-Host "Found ISCC.exe version $ver at $iscc"
+            if ([version]($ver -replace '[^0-9\.].*$','') -lt [version]'6.3.0') {
+              $needInstall = $true
+            }
+          }
+          if ($needInstall) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+            $iscc = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found even after installation." }
+
+          & $iscc `
+            "/DMyArch=${{ matrix.arch }}" `
+            "/DMyAppVersion=$($env:VERSION_NAME)" `
+            "/DMyFlutterBuildDir=$flutterDir" `
+            "/DMyApoDllPath=$apoDll" `
+            "Installer\ViPER4Windows.iss"
+
+          Copy-Item -Force "build\installer\ViPER4Windows_Setup_${{ matrix.arch_label }}.exe" $outDir
+
+          $sumFile = Join-Path $outDir "SHA256SUMS-${{ matrix.arch_label }}.txt"
+          $sums = Get-ChildItem $outDir -File | Where-Object { $_.Name -notlike 'SHA256SUMS*' } | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "$($_.Name) | $($_.Length) bytes | SHA256=$h"
+            "$h  $($_.Name)"
+          }
+          Set-Content -Path $sumFile -Value $sums -Encoding ASCII
+
+      - name: Upload Release Artifacts (${{ matrix.arch_label }})
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ViPER4Windows-${{ matrix.arch_label }}
+          path: |
+            build/release_assets/ViPER4Windows_Setup_${{ matrix.arch_label }}.exe
+            build/release_assets/ViPER4Windows_Portable_${{ matrix.arch_label }}.zip
+            build/release_assets/SHA256SUMS-${{ matrix.arch_label }}.txt
+          if-no-files-found: error
+          retention-days: 30

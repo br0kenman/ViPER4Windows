@@ -7,6 +7,8 @@
 
 #if defined(_M_X64) || defined(__x86_64__)
 #include <xmmintrin.h>
+#elif defined(_M_ARM64)
+#include <intrin.h>
 #endif
 
 PConvDouble::PConvDouble() = default;
@@ -208,6 +210,16 @@ void PConvDouble::AdvanceNextTailAccum(int targetK) noexcept {
         if (k + prefetchDist < targetK) {
             _mm_prefetch(reinterpret_cast<const char *>(filterRe_[k + prefetchDist]), _MM_HINT_T0);
             _mm_prefetch(reinterpret_cast<const char *>(filterIm_[k + prefetchDist]), _MM_HINT_T0);
+        }
+#elif defined(_M_ARM64)
+        if (k + prefetchDist < targetK) {
+            __prefetch(filterRe_[k + prefetchDist]);
+            __prefetch(filterIm_[k + prefetchDist]);
+        }
+#elif defined(__aarch64__)
+        if (k + prefetchDist < targetK) {
+            __builtin_prefetch(filterRe_[k + prefetchDist], 0, 3);
+            __builtin_prefetch(filterIm_[k + prefetchDist], 0, 3);
         }
 #endif
         SimdDouble::ComplexMacPlanarDouble(

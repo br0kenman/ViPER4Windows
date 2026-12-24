@@ -913,8 +913,21 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
         .toList();
   }
 
-  String _encodeAutoEqPath(String path) =>
-      path.split('/').map(Uri.encodeComponent).join('/');
+  String _encodeAutoEqPath(String path) {
+    final segments = path.split('/');
+    for (final seg in segments) {
+      if (seg.isEmpty ||
+          seg == '.' ||
+          seg == '..' ||
+          seg.contains('\\') ||
+          seg.contains(':') ||
+          seg.contains('?') ||
+          seg.contains('#')) {
+        throw const FormatException('Invalid AutoEq profile path segment');
+      }
+    }
+    return segments.map(Uri.encodeComponent).join('/');
+  }
 
   Future<void> _loadAutoEqProfile(AutoEqProfile profile) async {
     if (profile.builtin != null) {
@@ -926,13 +939,20 @@ class _AutoEqScreenState extends State<AutoEqScreen> {
       final peqFile = '${profile.name} ParametricEQ.txt';
       final csvFile = '${profile.name}.csv';
       final base = '$_rawBaseUrl${_encodeAutoEqPath(profile.path)}';
-      final peqUrl = '$base/${Uri.encodeComponent(peqFile)}';
-      final csvUrl = '$base/${Uri.encodeComponent(csvFile)}';
+      final peqUri = Uri.parse('$base/${Uri.encodeComponent(peqFile)}').normalizePath();
+      final csvUri = Uri.parse('$base/${Uri.encodeComponent(csvFile)}').normalizePath();
+      const allowedPrefix = '/jaakkopasanen/AutoEq/master/results/';
+      if (peqUri.host != 'raw.githubusercontent.com' ||
+          !peqUri.path.startsWith(allowedPrefix) ||
+          csvUri.host != 'raw.githubusercontent.com' ||
+          !csvUri.path.startsWith(allowedPrefix)) {
+        throw const FormatException('Blocked unexpected AutoEq download URI');
+      }
 
       final responses = await Future.wait([
-        http.get(Uri.parse(peqUrl)).timeout(const Duration(seconds: 20)),
+        http.get(peqUri).timeout(const Duration(seconds: 20)),
         http
-            .get(Uri.parse(csvUrl))
+            .get(csvUri)
             .timeout(const Duration(seconds: 15))
             .catchError((_) => http.Response('', 404)),
       ]);

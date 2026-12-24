@@ -87,9 +87,22 @@ set(VIPERDSP_SOURCES
     viper/utils/TimeConstDelay.cpp
     viper/utils/WaveBuffer.cpp
     viper/utils/simd/SimdDouble.cpp
-    viper/utils/simd/SimdDoubleAvx2.cpp
-    viper/utils/simd/SimdDoubleAvx512.cpp
 )
+
+if(CMAKE_GENERATOR_PLATFORM)
+    string(TOLOWER "${CMAKE_GENERATOR_PLATFORM}" VIPERDSP_TARGET_ARCH)
+else()
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" VIPERDSP_TARGET_ARCH)
+endif()
+if(VIPERDSP_TARGET_ARCH MATCHES "^(amd64|x86_64|x64)$")
+    set(VIPERDSP_IS_X64 TRUE)
+    list(APPEND VIPERDSP_SOURCES
+        viper/utils/simd/SimdDoubleAvx2.cpp
+        viper/utils/simd/SimdDoubleAvx512.cpp
+    )
+else()
+    set(VIPERDSP_IS_X64 FALSE)
+endif()
 
 add_library(ViPERDSP STATIC ${VIPERDSP_SOURCES})
 
@@ -101,24 +114,28 @@ target_include_directories(ViPERDSP PUBLIC
 if(MSVC)
     target_compile_definitions(ViPERDSP PRIVATE NOMINMAX _USE_MATH_DEFINES)
     target_compile_options(ViPERDSP PRIVATE /fp:precise $<$<NOT:$<CONFIG:Debug>>:/O2 /Oi /Ot>)
-    set_source_files_properties(
-        viper/utils/simd/SimdDoubleAvx2.cpp
-        PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/GL-"
-    )
-    set_source_files_properties(
-        viper/utils/simd/SimdDoubleAvx512.cpp
-        PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/GL-"
-    )
+    if(VIPERDSP_IS_X64)
+        set_source_files_properties(
+            viper/utils/simd/SimdDoubleAvx2.cpp
+            PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/GL-"
+        )
+        set_source_files_properties(
+            viper/utils/simd/SimdDoubleAvx512.cpp
+            PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/GL-"
+        )
+    endif()
 else()
     target_compile_options(ViPERDSP PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O3 -flto>)
-    set_source_files_properties(
-        viper/utils/simd/SimdDoubleAvx2.cpp
-        PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mbmi;-mbmi2;-mf16c;-fno-lto"
-    )
-    set_source_files_properties(
-        viper/utils/simd/SimdDoubleAvx512.cpp
-        PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512dq;-mavx512cd;-mavx512bw;-mavx512vl;-mfma;-fno-lto"
-    )
+    if(VIPERDSP_IS_X64)
+        set_source_files_properties(
+            viper/utils/simd/SimdDoubleAvx2.cpp
+            PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mbmi;-mbmi2;-mf16c;-fno-lto"
+        )
+        set_source_files_properties(
+            viper/utils/simd/SimdDoubleAvx512.cpp
+            PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512dq;-mavx512cd;-mavx512bw;-mavx512vl;-mfma;-fno-lto"
+        )
+    endif()
 endif()
 
 if(ANDROID)

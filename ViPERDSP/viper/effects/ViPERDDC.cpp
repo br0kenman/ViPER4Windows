@@ -4,7 +4,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_ARM64) || defined(_M_ARM64EC) || defined(__aarch64__)
+#if defined(_MSC_VER)
+#include <arm64_neon.h>
+#else
+#include <arm_neon.h>
+#endif
+#elif defined(_M_X64) || defined(__x86_64__)
 #include <emmintrin.h>
 #endif
 
@@ -101,9 +107,40 @@ void ViPERDDC::Process(double *samples, uint32_t size) {
         double sampleL = dryL;
         double sampleR = dryR;
 
-        // 64-bit double Direct Form II Transposed stereo pair (SSE2 __m128d):
+        // 64-bit double Direct Form II Transposed stereo pair (ARM64 NEON / SSE2):
         // immune to float32 pole quantization at a2 ~= 0.99999999999995.
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_ARM64) || defined(_M_ARM64EC) || defined(__aarch64__)
+        alignas(16) const double initS[2] = {dryL, dryR};
+        float64x2_t s = vld1q_f64(initS);
+        for (uint32_t j = 0; j < count; ++j) {
+            const SosSection &c = this->activeCoeffs[j];
+            alignas(16) const double z1Arr[2] = {z1L[j], z1R[j]};
+            alignas(16) const double z2Arr[2] = {z2L[j], z2R[j]};
+            const float64x2_t out = vfmaq_f64(vld1q_f64(z1Arr), vdupq_n_f64(c.b0), s);
+            const float64x2_t nz1 = vfmaq_f64(
+                vfmaq_f64(vld1q_f64(z2Arr), vdupq_n_f64(c.b1), s),
+                vdupq_n_f64(c.a1),
+                out
+            );
+            const float64x2_t nz2 = vfmaq_f64(
+                vmulq_f64(vdupq_n_f64(c.b2), s),
+                vdupq_n_f64(c.a2),
+                out
+            );
+            alignas(16) double tmp1[2], tmp2[2];
+            vst1q_f64(tmp1, nz1);
+            vst1q_f64(tmp2, nz2);
+            z1L[j] = tmp1[0];
+            z1R[j] = tmp1[1];
+            z2L[j] = tmp2[0];
+            z2R[j] = tmp2[1];
+            s = out;
+        }
+        alignas(16) double res[2];
+        vst1q_f64(res, s);
+        sampleL = res[0];
+        sampleR = res[1];
+#elif defined(_M_X64) || defined(__x86_64__)
         __m128d s = _mm_set_pd(dryR, dryL);
         for (uint32_t j = 0; j < count; ++j) {
             const SosSection &c = this->activeCoeffs[j];

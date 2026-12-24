@@ -43,6 +43,7 @@ import 'package:viper4windows/services/studio_automation_service.dart';
 import 'package:viper4windows/services/studio_meter_native_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
+import 'package:viper4windows/widgets/locked_text_width.dart';
 import 'package:viper4windows/widgets/popout_dock_shell.dart';
 import 'package:viper4windows/widgets/studio_header.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
@@ -711,6 +712,29 @@ class _ShellState extends State<_Shell> with WindowListener {
 ///
 /// Decoupled from Win32 `windowManager`/`SystemTray` so desktop runtime and
 /// deterministic widget tests execute the exact same layout and state tree.
+final _apoSemVerPattern = RegExp(r'^\s*(\d+)\.(\d+)(?:\.(\d+))?');
+
+/// Returns true when the connected APO driver reports a version older than
+/// [minMajor].[minMinor].[minPatch] (or an unparseable non-empty string).
+/// Returns false when [apoVersion] is blank (driver not yet connected).
+bool isApoDriverOutdated(
+  String apoVersion, {
+  int minMajor = 2,
+  int minMinor = 1,
+  int minPatch = 0,
+}) {
+  final trimmed = apoVersion.trim();
+  if (trimmed.isEmpty) return false;
+  final match = _apoSemVerPattern.firstMatch(trimmed);
+  if (match == null) return true;
+  final major = int.tryParse(match.group(1)!) ?? 0;
+  final minor = int.tryParse(match.group(2)!) ?? 0;
+  final patch = int.tryParse(match.group(3) ?? '0') ?? 0;
+  if (major != minMajor) return major < minMajor;
+  if (minor != minMinor) return minor < minMinor;
+  return patch < minPatch;
+}
+
 class StudioWorkstationView extends StatefulWidget {
   final double systemVolume;
   final ValueChanged<double> onSystemVolumeChanged;
@@ -747,6 +771,7 @@ class _StudioWorkstationViewState extends State<StudioWorkstationView> {
   late StudioNavItem _selectedNav;
   bool? _userSidebarOverride;
   bool? _userMeterBridgeOverride;
+  bool _restartingAudio = false;
   final Map<StudioNavItem, Widget> _pageCache = {};
 
   @override
@@ -825,8 +850,8 @@ class _StudioWorkstationViewState extends State<StudioWorkstationView> {
                 onOpenDriver: () => _selectNav(StudioNavItem.driver),
               ),
 
-              // 2) Driver Version Mismatch Guard Banner (prevents silent BulkData v1/v2 mismatch!)
-              if (apoVersion.isNotEmpty && !apoVersion.startsWith('2.0.'))
+              // 2) Driver Version Mismatch Guard Banner (requires >= 2.1.0 64-bit DSP APO)
+              if (isApoDriverOutdated(apoVersion))
                 _buildDriverMismatchBanner(apoVersion),
 
               // 3) 3-Column Mastering Workstation Body
@@ -969,6 +994,7 @@ class _StudioWorkstationViewState extends State<StudioWorkstationView> {
 
   Widget _buildDriverMismatchBanner(String apoVersion) {
     return Container(
+      key: const ValueKey('driver_mismatch_banner'),
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       decoration: BoxDecoration(
@@ -983,22 +1009,57 @@ class _StudioWorkstationViewState extends State<StudioWorkstationView> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Active APO driver is outdated ($apoVersion, requires 2.0.0). Convolver (.wav/.irs), ViPER-DDC (.vdc), and Liveprog (.eel) need Windows Audio restarted or a reboot to load the new DLL.',
+              'Active APO driver is outdated ($apoVersion, requires 2.1.0+). Restart Windows Audio or reboot to load the updated 64-bit DSP driver.',
               style: TextStyle(fontSize: 11.5, color: AppColors.enabledText),
             ),
           ),
           const SizedBox(width: 10),
           FilledButton(
-            onPressed: () {
-              unawaited(ApoRegistrationService().restartAudioService());
-            },
-            child: const Text(
-              'Restart Audio Service',
-              style: TextStyle(fontSize: 11),
+            onPressed: _restartingAudio ? null : _restartAudioServiceFromBanner,
+            child: LockedTextWidth(
+              sizerSamples: const ['Restart Audio Service', 'Restarting...'],
+              style: const TextStyle(fontSize: 11),
+              child: Text(
+                _restartingAudio ? 'Restarting...' : 'Restart Audio Service',
+                maxLines: 1,
+                softWrap: false,
+                style: const TextStyle(fontSize: 11),
+              ),
             ),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _restartAudioServiceFromBanner() async {
+    if (_restartingAudio) return;
+    setState(() => _restartingAudio = true);
+    bool ok = false;
+    try {
+      ok = await ApoRegistrationService().restartAudioService();
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() => _restartingAudio = false);
+    if (!ok) {
+      unawaited(
+        displayInfoBar(
+          context,
+          builder: (_, close) => InfoBar(
+            title: const Text('Could not restart Windows Audio service'),
+            content: const Text(
+              'Run ViPER4Windows as Administrator or reboot Windows to load the updated APO driver.',
+            ),
+            severity: InfoBarSeverity.warning,
+            action: IconButton(
+              icon: const Icon(FluentIcons.clear),
+              onPressed: close,
+            ),
+          ),
+        ),
+      );
+    }
   }
 }

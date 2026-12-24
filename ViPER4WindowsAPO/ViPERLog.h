@@ -28,21 +28,33 @@ inline CRITICAL_SECTION &GetLogCS() {
     return cs;
 }
 
-inline void EnsureDirAndRotateLocked() {
+inline bool IsReparsePointPath(const wchar_t *path) {
+    const DWORD attrs = GetFileAttributesW(path);
+    return (attrs != INVALID_FILE_ATTRIBUTES) && ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
+}
+
+inline bool EnsureDirAndRotateLocked() {
     static bool dirCreated = false;
     if (!dirCreated) {
         CreateDirectoryW(kLogDir, nullptr);
         dirCreated = true;
     }
+    if (IsReparsePointPath(kLogDir) || IsReparsePointPath(kLogPath) || IsReparsePointPath(kLogOldPath)) {
+        return false;
+    }
 
     WIN32_FILE_ATTRIBUTE_DATA attr{};
     if (GetFileAttributesExW(kLogPath, GetFileExInfoStandard, &attr)) {
+        if ((attr.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            return false;
+        }
         const ULONGLONG size =
             (static_cast<ULONGLONG>(attr.nFileSizeHigh) << 32) | attr.nFileSizeLow;
         if (size >= kMaxLogBytes) {
             MoveFileExW(kLogPath, kLogOldPath, MOVEFILE_REPLACE_EXISTING);
         }
     }
+    return true;
 }
 
 inline void WriteLine(const char *level, const char *module, const char *message) {
@@ -75,6 +87,7 @@ inline void WriteLine(const char *level, const char *module, const char *message
             if (len + 1 < _countof(line)) {
                 line[len] = '\n';
                 line[len + 1] = '\0';
+                ++len;
             }
         }
     }
@@ -83,12 +96,25 @@ inline void WriteLine(const char *level, const char *module, const char *message
 
     CRITICAL_SECTION &cs = GetLogCS();
     EnterCriticalSection(&cs);
-    EnsureDirAndRotateLocked();
-    FILE *f = nullptr;
-    if (_wfopen_s(&f, kLogPath, L"a") == 0 && f != nullptr) {
-        fputs(line, f);
-        fflush(f);
-        fclose(f);
+    if (EnsureDirAndRotateLocked() && len > 0) {
+        HANDLE hFile = CreateFileW(
+            kLogPath,
+            FILE_APPEND_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            nullptr
+        );
+        if (hFile != INVALID_HANDLE_VALUE) {
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (GetFileInformationByHandle(hFile, &info)
+                && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+                DWORD written = 0;
+                WriteFile(hFile, line, static_cast<DWORD>(len), &written, nullptr);
+            }
+            CloseHandle(hFile);
+        }
     }
     LeaveCriticalSection(&cs);
 }

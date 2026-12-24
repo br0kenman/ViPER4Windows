@@ -38,7 +38,7 @@ typedef _UnmapViewOfFileDart = int Function(Pointer lpBaseAddress);
 typedef _CloseHandle = Int32 Function(IntPtr hObject);
 typedef _CloseHandleDart = int Function(int hObject);
 
-const _fileMapAllAccess = 0xF001F; // FILE_MAP_ALL_ACCESS
+const _fileMapReadWrite = 0x0006; // FILE_MAP_READ | FILE_MAP_WRITE
 
 class SharedStats {
   final double inputPeakL;
@@ -118,10 +118,12 @@ class SharedStats {
   bool get isDouble64Dsp => (streamFlags & 0x80) != 0;
   bool get isSimdAvx2 => (streamFlags & 0x100) != 0;
   bool get isSimdAvx512 => (streamFlags & 0x200) != 0;
+  bool get isSimdNeon => (streamFlags & 0x400) != 0;
 
   String get internalDspLabel {
     if (streamFlags == 0) return 'Idle';
     if (!isDouble64Dsp) return '32-bit Float';
+    if (isSimdNeon) return '64-bit Double (ARM64 NEON)';
     if (isSimdAvx512) return '64-bit Double (AVX-512)';
     if (isSimdAvx2) return '64-bit Double (AVX2+FMA)';
     return '64-bit Double (SSE2)';
@@ -312,11 +314,11 @@ class SharedStatsService {
     if (_rawPtr != null) return true;
 
     final namePtr = _mapName.toNativeUtf16();
-    _handle = _openFileMapping(_fileMapAllAccess, 0, namePtr);
+    _handle = _openFileMapping(_fileMapReadWrite, 0, namePtr);
     malloc.free(namePtr);
 
     if (_handle != 0) {
-      final ptr = _mapViewOfFile(_handle, _fileMapAllAccess, 0, 0, _mapSize);
+      final ptr = _mapViewOfFile(_handle, _fileMapReadWrite, 0, 0, _mapSize);
       if (ptr != nullptr) {
         _rawPtr = ptr.cast<Uint8>();
         return true;

@@ -1,4 +1,4 @@
-# Architecture: ViPER4Windows v2.1.0 (Studio Console Edition)
+# Architecture: ViPER4Windows v2.1.1 (Studio Console Edition)
 
 High-level technical architecture of the 64-bit Windows Audio Processing Object (APO) driver, lock-free shared-memory IPC layer, native Win32/WASAPI desktop bridge, and Flutter Studio Console. For full upstream open-source attribution, see [`../CREDITS.md`](../CREDITS.md).
 
@@ -28,9 +28,9 @@ High-level technical architecture of the 64-bit Windows Audio Processing Object 
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │            ViPER4WindowsAPO.dll (64-bit COM MFX APO in audiodg.exe)          │
 │  • WASAPI 32-bit Float boundary <-> End-to-End 64-bit Double Internal Bus    │
-│  • Runtime-Dispatched SIMD: SSE2 / AVX2+FMA3 / AVX-512 (Isolated TUs, /GL-)  │
+│  • Runtime-Dispatched SIMD: SSE2 / AVX2+FMA3 / AVX-512 / ARM64 NEON          │
 │  • Self-Contained DoubleFft + PConvDouble (Zero External DLLs, 10ms Swap)    │
-│  • MMCSS "Audio" Priority Watcher • Scoped FTZ/DAZ Guard • /fp:precise       │
+│  • MMCSS "Audio" Watcher • /guard:cf • Scoped FTZ/DAZ Guard • /fp:precise    │
 │  • ViPERDSP static library: 64-bit 3-Phase Mastering PEQ (2×2 M/S Linear     │
 │    FIR), DynamicEQ, ArbEQ, Convolver, ViPER-DDC, Liveprog (32-bit float      │
 │    EEL2 VM w/ SEH + File-I/O Sandbox), BS2B, QuadricTube, ISO 226, LR4 Bass  │
@@ -57,7 +57,7 @@ High-level technical architecture of the 64-bit Windows Audio Processing Object 
 - **Mapping**: `Global\ViPER4Windows_Stats_v4`
 - **Layout**: **9916 bytes** (`static_assert` verified in `ViPER4WindowsAPO/SharedStats.h`), 5-attempt lock-free seqlock read in `SharedStatsService.read()` returning zero-boxing `Float32List` views.
 - **Telemetry**:
-  - Peak/RMS/VU (L/R), ITU-R BS.1770-4 Momentary & Short-Term LUFS, 4× True-Peak L/R + Limiter Gain Reduction (`truePeakGrDb`), active multi-APO owner arbitration, and `streamFlags` bits 7–9 reporting 64-bit internal DSP (`FLOAT64_DSP`) + active runtime SIMD tier (`SSE2` / `AVX2+FMA` / `AVX512`).
+  - Peak/RMS/VU (L/R), ITU-R BS.1770-4 Momentary & Short-Term LUFS, 4× True-Peak L/R + Limiter Gain Reduction (`truePeakGrDb`), active multi-APO owner arbitration, and `streamFlags` bits 7–10 reporting 64-bit internal DSP (`FLOAT64_DSP`) + active runtime SIMD tier (`SSE2` / `AVX2+FMA` / `AVX512` / `NEON`).
   - 128 log-spaced frequency bands for L, R, Mid, Side, Peaks L/R, and Pre-FX (`preFxBands`).
   - Waveform L/R, continuous untriggered stereo ring (`stereoL/R`), 3-band Linkwitz-Riley stereo clouds (`stereoLow/Mid/High`), 3-band + overall phase correlation, and DSP/Viz CPU telemetry.
 - **Zero-Wakeup Sleep**: Minimizing to tray or launching with `--autostart` cancels the 16 ms SHM poll timer and pauses the APO FFT heartbeat (`setUiVisible(false)`).

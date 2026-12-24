@@ -9,6 +9,7 @@ enum class SimdTier : uint32_t {
     Sse2 = 0,
     Avx2 = 1,
     Avx512 = 2,
+    Neon = 3,
 };
 
 struct CpuIdBits {
@@ -125,6 +126,27 @@ void v4w_simd_complex_mac_planar_f64_avx512(
     size_t count
 ) noexcept;
 void v4w_simd_fft_butterfly_f64_avx512(
+    double *uRe, double *uIm,
+    double *vRe, double *vIm,
+    const double *wRe, const double *wIm,
+    size_t halfStep
+) noexcept;
+#endif
+
+#if defined(_M_ARM64) || defined(__aarch64__)
+void v4w_simd_f32_to_f64_neon(double *dst, const float *src, size_t count) noexcept;
+void v4w_simd_f64_to_f32_neon(float *dst, const double *src, size_t count) noexcept;
+void v4w_simd_scale_f64_neon(double *buf, size_t count, double gain) noexcept;
+void v4w_simd_pan_stereo_f64_neon(double *interleaved, size_t frames, double gainL, double gainR) noexcept;
+void v4w_simd_zero_f64_neon(double *dst, size_t count) noexcept;
+void v4w_simd_add_f64_neon(double *dst, const double *src, size_t count) noexcept;
+void v4w_simd_complex_mac_planar_f64_neon(
+    double *yRe, double *yIm,
+    const double *xRe, const double *xIm,
+    const double *hRe, const double *hIm,
+    size_t count
+) noexcept;
+void v4w_simd_fft_butterfly_f64_neon(
     double *uRe, double *uIm,
     double *vRe, double *vIm,
     const double *wRe, const double *wIm,

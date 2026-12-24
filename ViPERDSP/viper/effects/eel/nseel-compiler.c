@@ -972,14 +972,14 @@ typedef struct
 	double *path, *z;
 	double imOld;
 } IIRHilbert;
-static inline void ProcessIIRHilbert(IIRHilbert *hil, double Xi, double *re, double *im)
+static inline void ProcessIIRHilbert(IIRHilbert *hil, double *path, double *z, double Xi, double *re, double *im)
 {
 	double imTmp;
 	imTmp = *re = Xi;
 	for (unsigned int j = 0; j < hil->stages; j++)
 	{
-		imTmp = IIR2thOrder(&imTmp, &hil->path[j], &hil->z[2 * j]);
-		*re = IIR2thOrder(re, &hil->path[hil->stages + j], &hil->z[hil->stages * 2 + 2 * j]);
+		imTmp = IIR2thOrder(&imTmp, &path[j], &z[2 * j]);
+		*re = IIR2thOrder(re, &path[hil->stages + j], &z[hil->stages * 2 + 2 * j]);
 	}
 	*im = hil->imOld;
 	hil->imOld = imTmp;
@@ -987,13 +987,27 @@ static inline void ProcessIIRHilbert(IIRHilbert *hil, double Xi, double *re, dou
 static float NSEEL_CGEN_CALL iirHilbertProcess(float *blocks, float *offptr, float *x, float *y)
 {
 	uint32_t offs1 = (uint32_t)(*offptr + NSEEL_CLOSEFACTOR);
-	IIRHilbert *hil = (IIRHilbert *)__NSEEL_RAMAlloc(blocks, (uint64_t)offs1);
 	uint32_t offs2 = (uint32_t)(*y + NSEEL_CLOSEFACTOR);
+	if (offs1 >= (uint32_t)NSEEL_RAM_ITEMSPERBLOCK || offs2 + 2u > (uint32_t)NSEEL_RAM_ITEMSPERBLOCK)
+		return 0;
+	IIRHilbert *hil = (IIRHilbert *)__NSEEL_RAMAlloc(blocks, (uint64_t)offs1);
+	if (!hil || hil->stages == 0u || hil->stages > 64u)
+		return 0;
+	const unsigned int numCoefs = hil->stages << 1;
+	const size_t memBytes = sizeof(IIRHilbert) + (numCoefs + (hil->stages << 2)) * sizeof(double);
+	const size_t needFloats = (memBytes + sizeof(float) - 1u) / sizeof(float);
+	if ((size_t)offs1 + needFloats > (size_t)NSEEL_RAM_ITEMSPERBLOCK)
+		return 0;
 	float *out = (float *)__NSEEL_RAMAlloc(blocks, (uint64_t)offs2);
-	double re, im;
-	ProcessIIRHilbert(hil, *x, &re, &im);
-	out[0] = re;
-	out[1] = im;
+	if (!out)
+		return 0;
+	// Recompute internal offsets from validated RAM base instead of trusting writable RAM pointers.
+	double *path = (double *)(hil + 1);
+	double *z = path + numCoefs;
+	double re = 0.0, im = 0.0;
+	ProcessIIRHilbert(hil, path, z, *x, &re, &im);
+	out[0] = (float)re;
+	out[1] = (float)im;
 	return 2;
 }
 static float NSEEL_CGEN_CALL iirHilbertInit(void *opaque, INT_PTR num_param, float **parms)
@@ -1002,24 +1016,35 @@ static float NSEEL_CGEN_CALL iirHilbertInit(void *opaque, INT_PTR num_param, flo
 	float *blocks = c->ram_state;
 	float *start1 = parms[0];
 	int32_t offs1 = (int32_t)(*start1 + NSEEL_CLOSEFACTOR);
-	IIRHilbert *hil = (IIRHilbert *)__NSEEL_RAMAlloc(blocks, (uint64_t)offs1);
 	unsigned int numStages = (unsigned int)(*parms[1] + NSEEL_CLOSEFACTOR);
 	float transition = *parms[2];
+	if (offs1 < 0 || numStages == 0u || numStages > 64u)
+		return 0;
 	unsigned int numCoefs = numStages << 1;
 	size_t memSize = sizeof(IIRHilbert) + (numCoefs + (numStages << 2)) * sizeof(double);
-	hil->stages = numStages;
+	const size_t needFloats = (memSize + sizeof(float) - 1u) / sizeof(float);
+	if ((size_t)offs1 + needFloats > (size_t)NSEEL_RAM_ITEMSPERBLOCK)
+		return 0;
+	IIRHilbert *hil = (IIRHilbert *)__NSEEL_RAMAlloc(blocks, (uint64_t)offs1);
+	if (!hil)
+		return 0;
 	double *coefs = (double *)malloc(numCoefs * sizeof(double));
-	hil->path = (double*)(hil + 1);
-	hil->z = hil->path + numCoefs;
-	memset(hil->z, 0, (hil->stages << 2) * sizeof(double));
+	if (!coefs)
+		return 0;
+	hil->stages = numStages;
+	double *path = (double *)(hil + 1);
+	double *z = path + numCoefs;
+	hil->path = NULL;
+	hil->z = NULL;
+	memset(z, 0, (hil->stages << 2) * sizeof(double));
 	compute_coefs_spec_order_tbw(coefs, numCoefs, transition);
 	unsigned int i;
 	// Phase reference path coefficients
 	for (i = 1; i < numCoefs; i += 2)
-		hil->path[i >> 1] = coefs[i];
+		path[i >> 1] = coefs[i];
 	// +90 deg path coefficients
 	for (i = 0; i < numCoefs; i += 2)
-		hil->path[hil->stages + (i >> 1)] = coefs[i];
+		path[hil->stages + (i >> 1)] = coefs[i];
 	free(coefs);
 	hil->imOld = 0.0;
 	return (float)(1 + memSize / sizeof(float));

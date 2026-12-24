@@ -402,9 +402,11 @@ static void *GLUE_realAddress(void *fn, void *fn_e, int32_t *size)
   return fn;
 }
 #define EEL_BC_STACKSIZE (32768)
-// todo: check for stack overflows! we could determine if this is possible at compile time.
 #define EEL_BC_STACK_POP_SIZE 8
-#define EEL_BC_STACK_PUSH(type, val) (*(type *)(stackptr -= EEL_BC_STACK_POP_SIZE)) = (val)
+#define EEL_BC_STACK_PUSH(type, val) \
+  ((stackptr >= __stack + EEL_BC_STACK_POP_SIZE) \
+    ? ((*(type *)(stackptr -= EEL_BC_STACK_POP_SIZE)) = (val)) \
+    : (type)0)
 #define EEL_BC_STACK_POP() (stackptr += EEL_BC_STACK_POP_SIZE)
 #define EEL_BC_TRUE ((float*)(INT_PTR)1)
 static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt) 
@@ -415,13 +417,16 @@ static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt)
   float *p1 = NULL, *p2 = NULL, *p3 = NULL, *wtp = (float*)bp;
 #define fp_top (_fpstacktop[0])
 #define fp_top2 (_fpstacktop[-1])
-#define fp_push(x) *++_fpstacktop=(x)
-#define fp_pop() (*_fpstacktop--)
-#define fp_rewind(x) (_fpstacktop -= (x))
-  float fpstack[GLUE_MAX_FPSTACK_SIZE];
-  float *_fpstacktop=fpstack-1;
+#define fp_push(x) (*((_fpstacktop < fpstack + GLUE_MAX_FPSTACK_SIZE + 1) ? ++_fpstacktop : _fpstacktop) = (x))
+#define fp_pop() ((_fpstacktop > fpstack + 1) ? (*_fpstacktop--) : 0.0f)
+#define fp_rewind(x) (_fpstacktop = (((_fpstacktop - (x)) < fpstack + 1) ? (fpstack + 1) : (_fpstacktop - (x))))
+  float fpstack[GLUE_MAX_FPSTACK_SIZE + 4];
+  fpstack[0] = 0.0f;
+  fpstack[1] = 0.0f;
+  float *_fpstacktop = fpstack + 1;
   for (;;)
   {
+    if (stackptr <= __stack + EEL_BC_STACK_POP_SIZE * 2) return;
     EEL_BC_TYPE inst = *(EEL_BC_TYPE *)iptr;
     iptr += sizeof(EEL_BC_TYPE);
     switch (inst)

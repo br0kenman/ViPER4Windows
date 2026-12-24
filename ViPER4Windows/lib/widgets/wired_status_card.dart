@@ -99,7 +99,9 @@ String formatPipelineFlags(SharedStats stats, double quantumMs) {
   if (stats.isFloat32Mix) flags.add('FLOAT32_MIX');
   if (stats.isDouble64Dsp) {
     flags.add('FLOAT64_DSP');
-    if (stats.isSimdAvx512) {
+    if (stats.isSimdNeon) {
+      flags.add('NEON');
+    } else if (stats.isSimdAvx512) {
       flags.add('AVX512');
     } else if (stats.isSimdAvx2) {
       flags.add('AVX2+FMA');
@@ -222,24 +224,28 @@ class AudioPipelineCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     ViperThemeScope.of(context);
-    final state = context.watch<ViperState>();
-    final info = deviceInfoOverride ?? state.wiredDeviceInfo;
+    final info =
+        deviceInfoOverride ??
+        context.select<ViperState, WiredDeviceInfo>((s) => s.wiredDeviceInfo);
+    final apoSampleRate = context.select<ViperState, int>((s) => s.apoSampleRate);
+    final apoConnected = context.select<ViperState, bool>((s) => s.apoConnected);
+    final currentDeviceName = context.select<ViperState, String>(
+      (s) => s.currentDeviceName,
+    );
+    final statsNotifier = context.read<ViperState>().statsNotifier;
     final tickerActive = TickerMode.valuesOf(context).enabled;
 
-    Widget buildBody(SharedStats stats) {
-      final snap = AudioPipelineSnapshot.compute(
-        info,
-        stats,
-        state.apoSampleRate,
-      );
-      final deviceLabel = info.name.isNotEmpty
-          ? info.name
-          : (state.currentDeviceName.isNotEmpty
-                ? state.currentDeviceName
-                : 'Default Render Endpoint');
-      final transportLabel = (info.id.isNotEmpty || info.name.isNotEmpty)
-          ? info.busLabel
-          : 'WASAPI Shared Mix';
+    final deviceLabel = info.name.isNotEmpty
+        ? info.name
+        : (currentDeviceName.isNotEmpty
+              ? currentDeviceName
+              : 'Default Render Endpoint');
+    final transportLabel = (info.id.isNotEmpty || info.name.isNotEmpty)
+        ? info.busLabel
+        : 'WASAPI Shared Mix';
+
+    Widget buildLiveBody(SharedStats stats) {
+      final snap = AudioPipelineSnapshot.compute(info, stats, apoSampleRate);
       final formatLabel = info.isFloat
           ? '${snap.validBits}-bit IEEE Float'
           : (snap.containerBits > snap.validBits
@@ -260,119 +266,146 @@ class AudioPipelineCard extends StatelessWidget {
           : 'Idle';
       final flagsText = formatPipelineFlags(stats, snap.quantumMs);
 
-      return GlassCard(
-        key: const ValueKey('audio_pipeline_card'),
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: snap.active
-                        ? AppColors.meterGreen
-                        : (state.apoConnected
-                              ? AppColors.meterAmber
-                              : AppColors.meterRed),
-                  ),
+      final statusStyle = TextStyle(
+        fontFamily: 'Consolas',
+        fontSize: 10,
+        fontWeight: FontWeight.w700,
+        color: snap.active ? AppColors.success : AppColors.subtitleText,
+      );
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: snap.active
+                      ? AppColors.meterGreen
+                      : (apoConnected
+                            ? AppColors.meterAmber
+                            : AppColors.meterRed),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Active Audio Pipeline',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.enabledText,
-                    ),
-                  ),
-                ),
-                Text(
-                  snap.active ? 'STREAMING' : 'IDLE',
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Active Audio Pipeline',
                   style: TextStyle(
-                    fontFamily: 'Consolas',
-                    fontSize: 10,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w700,
-                    color: snap.active
-                        ? AppColors.success
-                        : AppColors.subtitleText,
+                    color: AppColors.enabledText,
                   ),
                 ),
-              ],
+              ),
+              LockedTextWidth(
+                sizerSamples: const ['STREAMING', 'IDLE'],
+                style: statusStyle,
+                alignment: Alignment.centerRight,
+                child: Text(
+                  snap.active ? 'STREAMING' : 'IDLE',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: statusStyle,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '$deviceLabel ($transportLabel)',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppColors.accentText,
             ),
-            const SizedBox(height: 6),
-            Text(
-              '$deviceLabel ($transportLabel)',
-              maxLines: 2,
+          ),
+          const SizedBox(height: 10),
+          Container(height: 1, color: AppColors.divider),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 24,
+            runSpacing: 10,
+            children: [
+              _metricCell(
+                'Sample Rate',
+                formatSampleRateKhz(snap.effectiveSampleRate),
+                valueKey: const ValueKey('pipeline_sample_rate_value'),
+                lockSamples: const ['768.0 kHz', '192.0 kHz', '44.1 kHz', '--'],
+              ),
+              _metricCell('Format', formatLabel),
+              _metricCell(
+                'Internal DSP',
+                stats.internalDspLabel,
+                valueKey: const ValueKey('pipeline_internal_dsp_value'),
+                lockSamples: const [
+                  '64-bit Double (ARM64 NEON)',
+                  '64-bit Double (AVX2+FMA)',
+                  '64-bit Double (AVX-512)',
+                  '64-bit Double (SSE2)',
+                  '32-bit Float',
+                  'Idle',
+                ],
+              ),
+              _metricCell('Channels', chLabel),
+              _metricCell(
+                'Nominal PCM Rate',
+                formatKbps(snap.nominalPcmKbps),
+                valueKey: const ValueKey('pipeline_pcm_rate_value'),
+                lockSamples: const ['49,152 kbps', '18,432 kbps', '0 kbps'],
+              ),
+              _metricCell(
+                'Buffer Quantum',
+                quantumText,
+                valueKey: const ValueKey('pipeline_quantum_value'),
+                lockSamples: const ['21.3 ms (16384 frames)', '10.0 ms (1920 frames)', 'Idle'],
+              ),
+              _metricCell(
+                'APO DSP Time',
+                dspText,
+                valueKey: const ValueKey('pipeline_dsp_time_value'),
+                lockSamples: const ['99.99 ms / block', '10.00 ms / block', 'Idle'],
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: AppColors.recessedSurface,
+              borderRadius: BorderRadius.circular(2.5),
+              border: Border.all(color: AppColors.hairline),
+            ),
+            child: Text(
+              'PIPELINE FLAGS: $flagsText',
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: AppColors.accentText,
+                fontFamily: 'Consolas',
+                fontSize: 10,
+                color: AppColors.subtitleText,
               ),
             ),
-            const SizedBox(height: 10),
-            Container(height: 1, color: AppColors.divider),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 24,
-              runSpacing: 10,
-              children: [
-                _metricCell('Sample Rate', formatSampleRateKhz(snap.effectiveSampleRate)),
-                _metricCell('Format', formatLabel),
-                _metricCell(
-                  'Internal DSP',
-                  stats.internalDspLabel,
-                  valueKey: const ValueKey('pipeline_internal_dsp_value'),
-                  lockSamples: const [
-                    '64-bit Double (AVX2+FMA)',
-                    '64-bit Double (AVX-512)',
-                    '64-bit Double (SSE2)',
-                    '32-bit Float',
-                    'Idle',
-                  ],
-                ),
-                _metricCell('Channels', chLabel),
-                _metricCell('Nominal PCM Rate', formatKbps(snap.nominalPcmKbps)),
-                _metricCell('Buffer Quantum', quantumText),
-                _metricCell('APO DSP Time', dspText),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              decoration: BoxDecoration(
-                color: AppColors.recessedSurface,
-                borderRadius: BorderRadius.circular(2.5),
-                border: Border.all(color: AppColors.hairline),
-              ),
-              child: Text(
-                'PIPELINE FLAGS: $flagsText',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: 'Consolas',
-                  fontSize: 10,
-                  color: AppColors.subtitleText,
-                ),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       );
     }
 
-    if (!tickerActive) {
-      return buildBody(state.statsNotifier.value);
-    }
-    return ValueListenableBuilder<SharedStats>(
-      valueListenable: state.statsNotifier,
-      builder: (_, stats, _) => buildBody(stats),
+    return GlassCard(
+      key: const ValueKey('audio_pipeline_card'),
+      padding: const EdgeInsets.all(14),
+      child: tickerActive
+          ? ValueListenableBuilder<SharedStats>(
+              valueListenable: statsNotifier,
+              builder: (_, stats, _) => buildLiveBody(stats),
+            )
+          : buildLiveBody(statsNotifier.value),
     );
   }
 

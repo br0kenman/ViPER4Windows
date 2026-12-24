@@ -28,7 +28,9 @@ final class SecurityAttributes extends Struct {
   external int bInheritHandle;
 }
 
-const securitySddl = 'D:(A;;GA;;;WD)(A;;GA;;;BA)(A;;GA;;;SY)S:(ML;;NW;;;LW)';
+// Restrict Global\ IPC objects to SYSTEM (full), Built-in Administrators (RW),
+// and LocalService/audiodg (RW) — excludes Everyone (WD) and Low-IL sandboxes.
+const securitySddl = 'D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;LS)';
 
 final _advapi32 = DynamicLibrary.open('advapi32.dll');
 final _kernel32 = DynamicLibrary.open('kernel32.dll');

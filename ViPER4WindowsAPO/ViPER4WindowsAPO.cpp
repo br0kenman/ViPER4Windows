@@ -10,7 +10,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_ARM64) || defined(_M_ARM64EC)
+#include <arm64intr.h>
+#include <intrin.h>
+#elif defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
 #endif
 #include <sddl.h>
@@ -24,11 +27,29 @@
 
 namespace {
 
-// Scoped MXCSR FTZ/DAZ guard: prevents subnormal stalls inside our DSP chain
-// while restoring the audiodg.exe thread's original MXCSR before returning to
-// Windows or any sibling/OEM APOs.
+// Scoped FTZ/DAZ guard (x64 MXCSR / ARM64 FPCR): prevents subnormal stalls
+// inside our DSP chain while restoring the audiodg.exe thread's original FP
+// control state before returning to Windows or sibling APOs.
 struct ScopedFtzDazGuard {
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_ARM64) || defined(_M_ARM64EC)
+    __int64 prevFpcr;
+    ScopedFtzDazGuard() noexcept : prevFpcr(_ReadStatusReg(ARM64_FPCR)) {
+        _WriteStatusReg(ARM64_FPCR, prevFpcr | (1ll << 24));
+    }
+    ~ScopedFtzDazGuard() noexcept {
+        _WriteStatusReg(ARM64_FPCR, prevFpcr);
+    }
+#elif defined(__aarch64__)
+    uint64_t prevFpcr;
+    ScopedFtzDazGuard() noexcept {
+        __asm__ __volatile__("mrs %0, fpcr" : "=r"(prevFpcr));
+        const uint64_t next = prevFpcr | (1ull << 24);
+        __asm__ __volatile__("msr fpcr, %0" : : "r"(next));
+    }
+    ~ScopedFtzDazGuard() noexcept {
+        __asm__ __volatile__("msr fpcr, %0" : : "r"(prevFpcr));
+    }
+#elif defined(_M_X64) || defined(__x86_64__)
     unsigned int prevMxcsr;
     ScopedFtzDazGuard() noexcept : prevMxcsr(_mm_getcsr()) {
         _mm_setcsr(prevMxcsr | 0x8040u);
@@ -71,6 +92,13 @@ void ApoDspLogSink(const char *level, const char *msg) {
 }
 
 } // namespace
+
+#ifndef VERSION_NAME
+#define VERSION_NAME "2.1.1"
+#endif
+#ifndef VERSION_CODE
+#define VERSION_CODE 261226
+#endif
 
 #define VIPER_STRINGIFY2(x) #x
 #define VIPER_STRINGIFY(x) VIPER_STRINGIFY2(x)
@@ -133,13 +161,15 @@ void CViPER4WindowsMFX::EnsureEngineInitialized() {
 
     mEngine = std::make_unique<ViPER>();
 
-    // Create/open LiveprogConsole SHM (APO -> GUI) so EEL2 stdout/errors/timing
-    // reach the EEL Scripting IDE reliably even across audiodg restarts.
+    // Restrict LiveprogConsole SHM to SYSTEM (full), Administrators (RW), and LocalService (RW).
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = FALSE;
     if (ConvertStringSecurityDescriptorToSecurityDescriptorA(
-            "D:(A;OICI;GA;;;WD)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, nullptr
+            "D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;LS)",
+            SDDL_REVISION_1,
+            &sa.lpSecurityDescriptor,
+            nullptr
         )) {
         mConsoleMapFile = CreateFileMappingW(
             INVALID_HANDLE_VALUE,
@@ -162,7 +192,7 @@ void CViPER4WindowsMFX::EnsureEngineInitialized() {
     }
     if (mConsoleMapFile) {
         mLiveprogConsole = static_cast<ViPERLiveprogConsole *>(MapViewOfFile(
-            mConsoleMapFile, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ViPERLiveprogConsole)
+            mConsoleMapFile, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(ViPERLiveprogConsole)
         ));
         if (mLiveprogConsole && mLiveprogConsole->magic != VIPER_LIVEPROG_CONSOLE_MAGIC) {
             memset(mLiveprogConsole, 0, sizeof(ViPERLiveprogConsole));
@@ -330,67 +360,51 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
 
     HKEY hKey = nullptr;
     wchar_t childClsidStr[128] = {};
-    DWORD cbData = sizeof(childClsidStr);
+    auto queryChildClsid = [&](const wchar_t *valueName) -> bool {
+        DWORD dwType = 0;
+        DWORD cbData = sizeof(childClsidStr) - sizeof(wchar_t);
+        memset(childClsidStr, 0, sizeof(childClsidStr));
+        LONG r = RegQueryValueExW(
+            hKey,
+            valueName,
+            nullptr,
+            &dwType,
+            reinterpret_cast<BYTE *>(childClsidStr),
+            &cbData
+        );
+        childClsidStr[_countof(childClsidStr) - 1] = L'\0';
+        return (r == ERROR_SUCCESS && dwType == REG_SZ && childClsidStr[0] != L'\0');
+    };
+
+    bool foundChildClsid = false;
     LONG res =
         RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ViPER4Windows", 0, KEY_READ, &hKey);
     if (res == ERROR_SUCCESS) {
         if (mEndpointId[0] != L'\0') {
             wchar_t keyName[128];
             swprintf_s(keyName, L"OrigCompMFX_%ls", mEndpointId);
-            res = RegQueryValueExW(
-                hKey,
-                keyName,
-                nullptr,
-                nullptr,
-                reinterpret_cast<BYTE *>(childClsidStr),
-                &cbData
-            );
-            if (res != ERROR_SUCCESS || childClsidStr[0] == L'\0') {
-                cbData = sizeof(childClsidStr);
-                memset(childClsidStr, 0, sizeof(childClsidStr));
+            foundChildClsid = queryChildClsid(keyName);
+            if (!foundChildClsid) {
                 swprintf_s(keyName, L"OrigSFX_%ls", mEndpointId);
-                res = RegQueryValueExW(
-                    hKey,
-                    keyName,
-                    nullptr,
-                    nullptr,
-                    reinterpret_cast<BYTE *>(childClsidStr),
-                    &cbData
-                );
+                foundChildClsid = queryChildClsid(keyName);
             }
         }
-        if (res != ERROR_SUCCESS || childClsidStr[0] == L'\0') {
-            cbData = sizeof(childClsidStr);
-            memset(childClsidStr, 0, sizeof(childClsidStr));
-            res = RegQueryValueExW(
-                hKey,
-                L"OriginalCompMFX",
-                nullptr,
-                nullptr,
-                reinterpret_cast<BYTE *>(childClsidStr),
-                &cbData
-            );
+        if (!foundChildClsid) {
+            foundChildClsid = queryChildClsid(L"OriginalCompMFX");
         }
-        if (res != ERROR_SUCCESS || childClsidStr[0] == L'\0') {
-            cbData = sizeof(childClsidStr);
-            memset(childClsidStr, 0, sizeof(childClsidStr));
-            res = RegQueryValueExW(
-                hKey,
-                L"OriginalSFX",
-                nullptr,
-                nullptr,
-                reinterpret_cast<BYTE *>(childClsidStr),
-                &cbData
-            );
+        if (!foundChildClsid) {
+            foundChildClsid = queryChildClsid(L"OriginalSFX");
         }
         RegCloseKey(hKey);
     }
 
-    if (res == ERROR_SUCCESS && childClsidStr[0] != L'\0') {
+    thread_local int sChildInitDepth = 0;
+    if (foundChildClsid && sChildInitDepth == 0) {
         ViPERLog("[ViPER] Child APO CLSID from registry: %ls\n", childClsidStr);
-        GUID childGuid;
+        GUID childGuid{};
         HRESULT hrChild = CLSIDFromString(childClsidStr, &childGuid);
-        if (SUCCEEDED(hrChild)) {
+        if (SUCCEEDED(hrChild) && !IsEqualCLSID(childGuid, CLSID_ViPER4WindowsMFX)) {
+            ++sChildInitDepth;
             hrChild = CoCreateInstance(
                 childGuid,
                 nullptr,
@@ -427,6 +441,9 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
                     ViPERLog("[ViPER] Child APO created and initialized OK\n");
                 }
             }
+            --sChildInitDepth;
+        } else if (SUCCEEDED(hrChild)) {
+            ViPERLog("[ViPER] Rejected self-recursive child APO CLSID\n");
         } else {
             ViPERLog("[ViPER] CLSIDFromString failed for child hr=0x%08X\n", hrChild);
         }
@@ -519,6 +536,9 @@ STDMETHODIMP CViPER4WindowsMFX::LockForProcess(
     }
     if (mChannelCount == 0) mChannelCount = 2;
     mMaxFrames = ppInputConnections[0]->u32MaxFrameCount;
+    if (mMaxFrames > 65536u) {
+        mMaxFrames = 65536u;
+    }
     mActiveSampleRate.store(mSampleRate, std::memory_order_release);
     mLockedOnce = true;
 
@@ -527,30 +547,35 @@ STDMETHODIMP CViPER4WindowsMFX::LockForProcess(
     EnsureEngineInitialized();
 
     if (mEngine) {
-        // Serialize with the param-watch thread, which may be dispatching
-        // commands to the engine concurrently. Not the RT path, so blocking
-        // here is fine.
-        std::lock_guard<std::mutex> g(mEngineLock);
-        mEngine->SetSamplingRate(mSampleRate);
-        mEngine->resetAllEffects();
-        // resetAllEffects cleared engine state, so the diff-apply baseline no
-        // longer matches it: force BOTH a full param re-dispatch AND rate-dependent
-        // BulkData slot rebuild (ArbEq FIR & headless Convolver IR resampling)!
-        mHaveLastApplied = false;
-        mLastSequence.store(0, std::memory_order_release);
-        mLastBulkSlotSeq[VIPER_BULK_SLOT_ARB_EQ].store(0, std::memory_order_release);
-        mLastBulkSlotSeq[VIPER_BULK_SLOT_CONVOLVER].store(0, std::memory_order_release);
-        // Preallocate all DSP scratch & 64-bit stereo bus buffers off-RT
-        // (guaranteed >= 4096 frames so APOProcess never allocates on the RT thread).
-        const uint32_t preallocFrames = (mMaxFrames > 4096u) ? mMaxFrames : 4096u;
-        mEngine->PrepareForMaxFrames(preallocFrames);
-        mProcessBuffer.resize(static_cast<size_t>(preallocFrames) * 2u, 0.0);
-        ViPERLog(
-            "[ViPER] Engine configured: rate=%u 64-bit buffer=%zu simd=%s\n",
-            mSampleRate,
-            mProcessBuffer.size(),
-            SimdDouble::SimdTierName(SimdDouble::DetectSimdTier())
-        );
+        try {
+            // Serialize with the param-watch thread, which may be dispatching
+            // commands to the engine concurrently. Not the RT path, so blocking
+            // here is fine.
+            std::lock_guard<std::mutex> g(mEngineLock);
+            mEngine->SetSamplingRate(mSampleRate);
+            mEngine->resetAllEffects();
+            // resetAllEffects cleared engine state, so the diff-apply baseline no
+            // longer matches it: force BOTH a full param re-dispatch AND rate-dependent
+            // BulkData slot rebuild (ArbEq FIR & headless Convolver IR resampling)!
+            mHaveLastApplied = false;
+            mLastSequence.store(0, std::memory_order_release);
+            mLastBulkSlotSeq[VIPER_BULK_SLOT_ARB_EQ].store(0, std::memory_order_release);
+            mLastBulkSlotSeq[VIPER_BULK_SLOT_CONVOLVER].store(0, std::memory_order_release);
+            // Preallocate all DSP scratch & 64-bit stereo bus buffers off-RT
+            // (guaranteed >= 4096 frames so APOProcess never allocates on the RT thread).
+            const uint32_t preallocFrames = (mMaxFrames > 4096u) ? mMaxFrames : 4096u;
+            mEngine->PrepareForMaxFrames(preallocFrames);
+            mProcessBuffer.resize(static_cast<size_t>(preallocFrames) * 2u, 0.0);
+            ViPERLog(
+                "[ViPER] Engine configured: rate=%u 64-bit buffer=%zu simd=%s\n",
+                mSampleRate,
+                mProcessBuffer.size(),
+                SimdDouble::SimdTierName(SimdDouble::DetectSimdTier())
+            );
+        } catch (const std::bad_alloc &) {
+            ViPERLog("[ViPER] LockForProcess: out of memory preallocating DSP buffers\n");
+            return E_OUTOFMEMORY;
+        }
     }
 
     if (mSharedParams) {
@@ -645,12 +670,7 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
             const size_t totalBytes =
                 static_cast<size_t>(frameCount) * static_cast<size_t>(mChannelCount) * sizeof(float);
             if (ppInputConnections[0]->u32BufferFlags == BUFFER_SILENT) {
-                if (pInput) {
-                    memset(pInput, 0, totalBytes);
-                }
-                if (pOutput != pInput) {
-                    memset(pOutput, 0, totalBytes);
-                }
+                memset(pOutput, 0, totalBytes);
             } else if (!mChildRT && pInput && pOutput != pInput) {
                 memcpy(pOutput, pInput, totalBytes);
             }
@@ -688,28 +708,29 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
                                     chunkOut, mProcessBuffer.data(), totalSamples
                                 );
                             } else if (mChannelCount == 1) {
-                                for (UINT32 i = 0; i < chunk; i++) {
+                                for (size_t i = 0; i < static_cast<size_t>(chunk); i++) {
                                     const double s = static_cast<double>(chunkOut[i]);
-                                    mProcessBuffer[i * 2] = s;
-                                    mProcessBuffer[i * 2 + 1] = s;
+                                    mProcessBuffer[i * 2u] = s;
+                                    mProcessBuffer[i * 2u + 1u] = s;
                                 }
                                 mEngine->process(mProcessBuffer, chunk);
-                                for (UINT32 i = 0; i < chunk; i++) {
-                                    chunkOut[i] = static_cast<float>(mProcessBuffer[i * 2]);
+                                for (size_t i = 0; i < static_cast<size_t>(chunk); i++) {
+                                    chunkOut[i] = static_cast<float>(mProcessBuffer[i * 2u]);
                                 }
                             } else {
-                                for (UINT32 i = 0; i < chunk; i++) {
-                                    mProcessBuffer[i * 2] =
-                                        static_cast<double>(chunkOut[i * mChannelCount]);
-                                    mProcessBuffer[i * 2 + 1] =
-                                        static_cast<double>(chunkOut[i * mChannelCount + 1]);
+                                const size_t chStride = static_cast<size_t>(mChannelCount);
+                                for (size_t i = 0; i < static_cast<size_t>(chunk); i++) {
+                                    mProcessBuffer[i * 2u] =
+                                        static_cast<double>(chunkOut[i * chStride]);
+                                    mProcessBuffer[i * 2u + 1u] =
+                                        static_cast<double>(chunkOut[i * chStride + 1u]);
                                 }
                                 mEngine->process(mProcessBuffer, chunk);
-                                for (UINT32 i = 0; i < chunk; i++) {
-                                    chunkOut[i * mChannelCount] =
-                                        static_cast<float>(mProcessBuffer[i * 2]);
-                                    chunkOut[i * mChannelCount + 1] =
-                                        static_cast<float>(mProcessBuffer[i * 2 + 1]);
+                                for (size_t i = 0; i < static_cast<size_t>(chunk); i++) {
+                                    chunkOut[i * chStride] =
+                                        static_cast<float>(mProcessBuffer[i * 2u]);
+                                    chunkOut[i * chStride + 1u] =
+                                        static_cast<float>(mProcessBuffer[i * 2u + 1u]);
                                 }
                             }
                             doneFrames += chunk;
@@ -760,14 +781,16 @@ void CViPER4WindowsMFX::TryOpenSharedMemory() {
     if (mLastShmAttempt != 0 && (now - mLastShmAttempt) < 500) return;
     mLastShmAttempt = now;
 
-    // Build an Everyone Full Access DACL so both elevated and standard non-admin
-    // ViPER4Windows.exe processes can open and write to Global\ mappings created
-    // by audiodg.exe (which holds SeCreateGlobalPrivilege).
+    // Restrict Global\ IPC mappings & events to SYSTEM (full), Built-in Admins (RW),
+    // and LocalService/audiodg (RW) — excludes Everyone (WD) and Low-IL sandboxes.
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = FALSE;
     const BOOL hasSd = ConvertStringSecurityDescriptorToSecurityDescriptorA(
-        "D:(A;OICI;GA;;;WD)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, nullptr
+        "D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;LS)",
+        SDDL_REVISION_1,
+        &sa.lpSecurityDescriptor,
+        nullptr
     );
     LPSECURITY_ATTRIBUTES pSa = hasSd ? &sa : nullptr;
 
@@ -977,14 +1000,15 @@ unsigned long __stdcall CViPER4WindowsMFX::ParamWatchThread(void *parameter) {
 void CViPER4WindowsMFX::CheckAndApplyParams() {
     if (!mSharedParams) return;
 
-    uint32_t seq = mSharedParams->sequenceNumber;
+    const auto *volSeq = reinterpret_cast<const volatile uint32_t *>(&mSharedParams->sequenceNumber);
+    const uint32_t seq = *volSeq;
     if (seq == 0) return;
     if (seq != mLastSequence.load(std::memory_order_relaxed)) {
         MemoryBarrier();
         ViPERSharedParams newParams;
         memcpy(&newParams, mSharedParams, sizeof(ViPERSharedParams));
         MemoryBarrier();
-        if (mSharedParams->sequenceNumber != seq) return;
+        if (*volSeq != seq) return;
         mLastSequence.store(seq, std::memory_order_relaxed);
 
         {
