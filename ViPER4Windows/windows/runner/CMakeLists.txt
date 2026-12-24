@@ -46,7 +46,9 @@ target_include_directories(${BINARY_NAME} PRIVATE
 set_target_properties(${BINARY_NAME} PROPERTIES LINK_FLAGS "/MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\"")
 if(MSVC)
   target_compile_options(${BINARY_NAME} PRIVATE /GS /guard:cf)
-  target_link_options(${BINARY_NAME} PRIVATE /GUARD:CF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /DEPENDENTLOADFLAG:0x800)
+  # 0xA00 = LOAD_LIBRARY_SEARCH_APPLICATION_DIR (0x200) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800).
+  # Never use 0x800 alone on ViPER4Windows.exe: Flutter engine and plugin DLLs live beside the EXE.
+  target_link_options(${BINARY_NAME} PRIVATE /GUARD:CF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /DEPENDENTLOADFLAG:0xA00)
   if(CMAKE_VS_PLATFORM_NAME STREQUAL "x64" OR (NOT CMAKE_VS_PLATFORM_NAME AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$"))
     target_link_options(${BINARY_NAME} PRIVATE /CETCOMPAT)
   endif()

@@ -75,6 +75,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Dirs]
 Name: "{commonappdata}\ViPER4Windows"; Permissions: admins-full system-full service-full users-readexec
 
+[InstallDelete]
+Type: files; Name: "{app}\dartjni.dll"
+
 [Files]
 Source: "{#MyFlutterBuildDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyFlutterBuildDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion

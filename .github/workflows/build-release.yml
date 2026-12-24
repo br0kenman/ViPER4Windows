@@ -256,9 +256,91 @@ jobs:
             }
           }
           if (-not $flutterDir) { throw "Could not find built ViPER4Windows.exe in $($candidates -join ', ')" }
-          $exeBytes = [System.IO.File]::ReadAllBytes((Join-Path $flutterDir "ViPER4Windows.exe"))
+          $exePath = Join-Path $flutterDir "ViPER4Windows.exe"
+          $exeBytes = [System.IO.File]::ReadAllBytes($exePath)
           $exeMachine = [BitConverter]::ToUInt16($exeBytes, [BitConverter]::ToInt32($exeBytes, 0x3C) + 4).ToString("X4")
           Write-Host "Flutter Release Dir: $flutterDir (ViPER4Windows.exe PE Machine=$exeMachine)"
+
+          # Verify ViPER4Windows.exe PE mitigations & side-by-side DLL resolution (regression guard against /DEPENDENTLOADFLAG:0x800)
+          $exeHdrs = dumpbin /headers $exePath
+          if (-not ($exeHdrs | Select-String -SimpleMatch 'Control Flow Guard')) {
+            throw "Control Flow Guard missing from $exePath"
+          }
+          if ($exeMachine -eq '8664' -and -not ($exeHdrs | Select-String -SimpleMatch 'CET compatible')) {
+            throw "CET compatible flag missing from x64 $exePath"
+          }
+          $exeLoadCfg = dumpbin /loadconfig $exePath
+          if (-not ($exeLoadCfg | Select-String -Pattern '\b0A00\s+Dependent Load Flag\b')) {
+            $exeLoadCfg | Select-String -SimpleMatch 'Dependent Load Flag' | ForEach-Object { Write-Host $_.Line }
+            throw "ViPER4Windows.exe must have Dependent Load Flag 0A00 (System32 + Application Dir), not 0800!"
+          }
+          Write-Host "ViPER4Windows.exe PE mitigations (CFG, CET, DependentLoadFlag=0xA00) verified OK."
+
+          # Verify every non-system imported DLL exists side-by-side in Release dir (and no unused dartjni.dll)
+          if (Test-Path (Join-Path $flutterDir "dartjni.dll")) {
+            throw "Unexpected unused dartjni.dll present in $flutterDir"
+          }
+          $exeImports = dumpbin /dependents $exePath | Select-String -Pattern '^\s+([A-Za-z0-9_\-\.]+\.dll)\s*$' | ForEach-Object {
+            $_.Matches[0].Groups[1].Value
+          }
+          $sysDlls = @(
+            'KERNEL32.DLL', 'USER32.DLL', 'GDI32.DLL', 'ADVAPI32.DLL', 'SHELL32.DLL', 'OLE32.DLL',
+            'OLEAUT32.DLL', 'DWMAPI.DLL', 'AVRT.DLL', 'COMCTL32.DLL', 'SHLWAPI.DLL', 'WS2_32.DLL',
+            'MSVCP140.DLL', 'VCRUNTIME140.DLL', 'VCRUNTIME140_1.DLL', 'NTDLL.DLL'
+          )
+          foreach ($imp in $exeImports) {
+            $up = $imp.ToUpperInvariant()
+            if ($sysDlls -contains $up -or $up -like 'API-MS-WIN-*' -or $up -like 'EXT-MS-WIN-*') { continue }
+            if (-not (Test-Path (Join-Path $flutterDir $imp))) {
+              throw "Missing side-by-side DLL required by ViPER4Windows.exe: $imp"
+            }
+            Write-Host "  Side-by-side DLL verified: $imp"
+          }
+
+          # Live launch smoke test with SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX so any missing DLL fails immediately with 0xC0000135
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class SmokeErrMode {
+              [DllImport("kernel32.dll")]
+              public static extern uint SetErrorMode(uint uMode);
+          }
+          "@
+          $prevMode = [SmokeErrMode]::SetErrorMode(0x0003)
+          try {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $exePath
+            $psi.Arguments = '--autostart'
+            $psi.WorkingDirectory = $flutterDir
+            $psi.UseShellExecute = $false
+            $smokeProc = [System.Diagnostics.Process]::Start($psi)
+            Start-Sleep -Seconds 4
+            $smokeProc.Refresh()
+            if ($smokeProc.HasExited) {
+              throw "ViPER4Windows.exe exited prematurely during smoke launch (ExitCode=0x$($smokeProc.ExitCode.ToString('X8')))"
+            }
+            if ("${{ matrix.arch }}" -eq "x64") {
+              $loaded = @($smokeProc.Modules | ForEach-Object { $_.ModuleName.ToUpperInvariant() })
+              foreach ($reqDll in @(
+                'FLUTTER_WINDOWS.DLL',
+                'FLUTTER_VOLUME_CONTROLLER_PLUGIN.DLL',
+                'SCREEN_RETRIEVER_WINDOWS_PLUGIN.DLL',
+                'SYSTEM_THEME_PLUGIN.DLL',
+                'SYSTEM_TRAY_PLUGIN.DLL',
+                'WINDOW_MANAGER_PLUGIN.DLL'
+              )) {
+                if ($loaded -notcontains $reqDll) {
+                  Stop-Process -Id $smokeProc.Id -Force -ErrorAction SilentlyContinue
+                  throw "Smoke launch failed: $reqDll was NOT loaded in ViPER4Windows.exe!"
+                }
+              }
+              Write-Host "Verified all 6 Flutter/plugin DLLs mapped live inside ViPER4Windows.exe."
+            }
+            Stop-Process -Id $smokeProc.Id -Force -ErrorAction SilentlyContinue
+            Write-Host "Live launch smoke test passed: ViPER4Windows.exe stayed alive 4s with zero missing-DLL errors."
+          } finally {
+            [SmokeErrMode]::SetErrorMode($prevMode) | Out-Null
+          }
 
           $apoDll = (Resolve-Path $env:APO_DLL_PATH).Path
           $outDir = (New-Item -ItemType Directory -Force -Path "build\release_assets").FullName

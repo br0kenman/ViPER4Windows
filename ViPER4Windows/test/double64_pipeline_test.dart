@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -297,5 +299,28 @@ void main() {
         },
       );
     }
+  });
+
+  group('Windows Runner PE Loader Mitigation Guard', () {
+    test(
+      'runner CMakeLists.txt uses /DEPENDENTLOADFLAG:0xA00 (never 0x800 alone)',
+      () {
+        final cmakeFile = File('windows/runner/CMakeLists.txt');
+        expect(cmakeFile.existsSync(), isTrue);
+        final content = cmakeFile.readAsStringSync();
+        expect(
+          content,
+          contains('/DEPENDENTLOADFLAG:0xA00'),
+          reason:
+              'ViPER4Windows.exe must allow Application Dir + System32 (0xA00) so side-by-side Flutter plugin DLLs load cleanly.',
+        );
+        expect(
+          content,
+          isNot(contains('/DEPENDENTLOADFLAG:0x800')),
+          reason:
+              '/DEPENDENTLOADFLAG:0x800 restricts loader to System32 only and breaks loading flutter_*_plugin.dll.',
+        );
+      },
+    );
   });
 }
