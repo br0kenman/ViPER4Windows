@@ -364,6 +364,7 @@ class _StudioSliderState extends State<StudioSlider> {
                           thumbRingColor: ring,
                           thumbCoreColor: core,
                           thumbRadius: widget.thumbRadius,
+                          flatTheme: AppColors.noGradients,
                         ),
                       ),
                     ),
@@ -390,6 +391,7 @@ class _StudioSliderPainter extends CustomPainter {
   final Color thumbRingColor;
   final Color thumbCoreColor;
   final double thumbRadius;
+  final bool flatTheme;
 
   const _StudioSliderPainter({
     required this.fraction,
@@ -403,6 +405,7 @@ class _StudioSliderPainter extends CustomPainter {
     required this.thumbRingColor,
     required this.thumbCoreColor,
     required this.thumbRadius,
+    this.flatTheme = false,
   });
 
   @override
@@ -492,22 +495,33 @@ class _StudioSliderPainter extends CustomPainter {
       RRect.fromRectAndRadius(capRect.shift(const Offset(0, 1.0)), const Radius.circular(2.0)),
       Paint()..color = Colors.black.withValues(alpha: 0.55),
     );
-    // Brushed metallic fader body gradient
-    final capGrad = LinearGradient(
-      begin: Alignment.topCenter,
-      end: Alignment.bottomCenter,
-      colors: enabled
-          ? [
-              dragging || hovered ? const Color(0xFF6B7280) : const Color(0xFF4F5563),
-              const Color(0xFF2F333C),
-              const Color(0xFF1F2229),
-            ]
-          : const [Color(0xFF2A2D34), Color(0xFF1D1F25)],
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(capRect, const Radius.circular(2.0)),
-      Paint()..shader = capGrad.createShader(capRect),
-    );
+    if (flatTheme) {
+      // Strictly flat solid fader cap (zero gradients for Blood Red OLED)
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(capRect, const Radius.circular(2.0)),
+        Paint()
+          ..color = enabled
+              ? (dragging || hovered ? const Color(0xFF1A1A1A) : const Color(0xFF0A0A0A))
+              : const Color(0xFF0A0A0A),
+      );
+    } else {
+      // Brushed metallic fader body gradient
+      final capGrad = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: enabled
+            ? [
+                dragging || hovered ? const Color(0xFF6B7280) : const Color(0xFF4F5563),
+                const Color(0xFF2F333C),
+                const Color(0xFF1F2229),
+              ]
+            : const [Color(0xFF2A2D34), Color(0xFF1D1F25)],
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(capRect, const Radius.circular(2.0)),
+        Paint()..shader = capGrad.createShader(capRect),
+      );
+    }
     // Crisp metallic bevel outline
     canvas.drawRRect(
       RRect.fromRectAndRadius(capRect, const Radius.circular(2.0)),
@@ -545,5 +559,6 @@ class _StudioSliderPainter extends CustomPainter {
       old.inactiveColor != inactiveColor ||
       old.thumbRingColor != thumbRingColor ||
       old.thumbCoreColor != thumbCoreColor ||
-      old.thumbRadius != thumbRadius;
+      old.thumbRadius != thumbRadius ||
+      old.flatTheme != flatTheme;
 }

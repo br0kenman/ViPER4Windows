@@ -55,7 +55,7 @@ public:
     ~ViPER();
 
     void PrepareForMaxFrames(uint32_t maxFrames);
-    void process(std::vector<double> &buffer, uint32_t size);
+    void process(std::vector<double> &buffer, uint32_t size, bool deferStatsPublish = false);
     void DispatchCommand(
         int param,
         int val1,
@@ -113,7 +113,8 @@ public:
         bool isSilent,
         bool inPlace,
         bool masterEnabled,
-        uint32_t apoRegFlags
+        uint32_t apoRegFlags,
+        bool commitProcessStats = false
     );
 
     void SetSamplingRate(uint32_t rate);
@@ -126,6 +127,7 @@ private:
     bool TryClaimStatsOwnership(float blockPeak, uint64_t nowMs);
     void ConfigureMeterFilters();
     void ResetMeterState();
+    void WriteProcessStatsFieldsLocked(uint32_t blockSize, uint32_t dspCpuUs, uint32_t vizCpuUs, bool guiActive);
 
     uint64_t processFrameCount;
     std::atomic<uint32_t> samplingRate;
@@ -173,6 +175,15 @@ private:
     double corrSqL[4] = {};
     double corrSqR[4] = {};
     double bandEnergy[3] = {};
+
+    // Deferred process() snapshot fields so APOProcess -> UpdateStreamTelemetry
+    // performs a single atomic seqlock commit per audio block while holding mEngineLock.
+    bool pendingProcessStatsReady = false;
+    bool pendingStatsOwner = false;
+    uint32_t pendingBlockFrames = 0;
+    uint32_t pendingDspCpuUs = 0;
+    uint32_t pendingVizCpuUs = 0;
+    bool pendingGuiActive = false;
 
     // Continuous untriggered stereo ring buffers
     std::array<float, 256> stereoRingL{};

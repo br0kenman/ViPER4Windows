@@ -280,8 +280,11 @@ class DdcCalibrationPoint {
   /// `DDCToolbox/src/model/Biquad.cpp:75-224`.
   ({double b0, double b1, double b2, double a0, double a1, double a2})
       computeRawCoeffs(double fs) {
+    final safeFs = (fs.isFinite && fs >= 8000.0) ? fs.clamp(8000.0, 768000.0) : 48000.0;
+    final safeGain = gainDb.isFinite ? gainDb.clamp(-60.0, 60.0) : 0.0;
+
     if (type == DdcFilterType.custom) {
-      final s = (fs <= 44200.0 ? custom441 : custom48) ??
+      final s = (safeFs <= 44200.0 ? custom441 : custom48) ??
           custom48 ??
           custom441 ??
           const DdcSosSection(b0: 1, b1: 0, b2: 0, negA1: 0, negA2: 0);
@@ -289,19 +292,19 @@ class DdcCalibrationPoint {
     }
 
     if (type == DdcFilterType.unityGain) {
-      final lin = math.pow(10.0, gainDb / 20.0).toDouble();
+      final lin = math.pow(10.0, safeGain / 20.0).toDouble();
       return (b0: lin, b1: 0.0, b2: 0.0, a0: 1.0, a1: 0.0, a2: 0.0);
     }
 
-    final fc = freqHz.clamp(1.0, fs * 0.499);
-    final bw = bandwidth.clamp(0.01, 100.0);
-    final w = 2.0 * math.pi * fc / fs;
+    final fc = (freqHz.isFinite ? freqHz : 1000.0).clamp(1.0, safeFs * 0.495);
+    final bw = (bandwidth.isFinite && bandwidth > 0.0 ? bandwidth : 1.0).clamp(0.01, 20.0);
+    final w = 2.0 * math.pi * fc / safeFs;
     final sn = math.sin(w);
     final cs = math.cos(w);
 
     if (type == DdcFilterType.onePoleLowPass ||
         type == DdcFilterType.onePoleHighPass) {
-      final t = math.tan(math.pi * fc / fs);
+      final t = math.tan(math.pi * fc / safeFs);
       final k = t / (1.0 + t);
       final a1 = -(1.0 - t) / (1.0 + t);
       if (type == DdcFilterType.onePoleLowPass) {
@@ -315,8 +318,8 @@ class DdcCalibrationPoint {
     final double a = (type == DdcFilterType.peaking ||
             type == DdcFilterType.lowShelf ||
             type == DdcFilterType.highShelf)
-        ? math.pow(10.0, gainDb / 40.0).toDouble()
-        : math.pow(10.0, gainDb / 20.0).toDouble();
+        ? math.pow(10.0, safeGain / 40.0).toDouble()
+        : math.pow(10.0, safeGain / 20.0).toDouble();
 
     double alpha;
     double beta = 0.0;
@@ -967,7 +970,7 @@ class DdcCodec {
     String normNum(String raw) => raw.trim().replaceAll(',', '.');
 
     final preampRx = RegExp(
-      r'Pre-?amp\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:dB)?',
+      r'Pre-?amp\s*:\s*([+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?)\s*(?:dB)?',
       caseSensitive: false,
     );
     final filterHdrRx = RegExp(
@@ -976,22 +979,41 @@ class DdcCodec {
     );
     final fcRx = RegExp(r'\bFc\s+([0-9]+(?:[.,][0-9]+)?)\s*(?:Hz)?', caseSensitive: false);
     final gainRx = RegExp(r'\bGain\s+([+-]?[0-9]+(?:[.,][0-9]+)?)\s*(?:dB)?', caseSensitive: false);
-    final qRx = RegExp(r'\bQ\s+([0-9]+(?:[.,][0-9]+)?)', caseSensitive: false);
+    final qRx = RegExp(r'\bQ\s+([+-]?[0-9]+(?:[.,][0-9]+)?)', caseSensitive: false);
+    final slopeDbRx = RegExp(r'^\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*dB\b', caseSensitive: false);
     final tableRowRx = RegExp(
-      r'^(?:\d+\s+)?(PK|PEAKING|LS|LSC|LSQ|HS|HSC|HSQ|LP|LPQ|HP|HPQ|NO|NOTCH|AP|BP|BP1|BP2)\s+([0-9]+(?:[.,][0-9]+)?)\s*(?:Hz)?\s+([+-]?[0-9]+(?:[.,][0-9]+)?)\s*(?:dB)?(?:\s+([0-9]+(?:[.,][0-9]+)?))?',
+      r'^(?:\d+\s+)?(PK|PEAKING|LS|LSC|LSQ|HS|HSC|HSQ|LP|LPQ|HP|HPQ|NO|NOTCH|AP|BP|BP1|BP2)\s+([0-9]+(?:[.,][0-9]+)?)\s*(?:Hz)?\s+([+-]?[0-9]+(?:[.,][0-9]+)?)\s*(?:dB)?(?:\s+([+-]?[0-9]+(?:[.,][0-9]+)?))?',
       caseSensitive: false,
     );
 
-    for (final raw in text.split(RegExp(r'\r?\n'))) {
+    // Defensive shelf slope validation (parity with evoeram/equalizerAPO64 e3d0eaf):
+    // clamp shelf slope to RBJ (0, 12] dB (<= 0 falls back to 10.8 dB) and convert
+    // slope S = slopeDb / 12 into a strictly positive finite RBJ Q factor.
+    double shelfSlopeToSafeQ(double rawSlopeDb) {
+      final double clampedSlope = rawSlopeDb <= 0.0
+          ? 10.8
+          : rawSlopeDb.clamp(0.5, 12.0);
+      final double s = (clampedSlope / 12.0).clamp(0.05, 1.0);
+      return (0.70710678 * math.sqrt(s)).clamp(0.15, 2.0);
+    }
+
+    const int maxInputChars = 2 * 1024 * 1024;
+    const int maxFilters = 512;
+    final boundedText = text.length > maxInputChars
+        ? text.substring(0, maxInputChars)
+        : text;
+
+    for (final raw in boundedText.split(RegExp(r'\r?\n'))) {
       final line = raw.trim();
       if (line.isEmpty || line.startsWith('#') || line.startsWith('//')) continue;
 
       final pm = preampRx.firstMatch(line);
       if (pm != null) {
         final pv = double.tryParse(normNum(pm.group(1)!));
-        if (pv != null && pv.isFinite) preamp = pv;
+        if (pv != null && pv.isFinite) preamp = pv.clamp(-48.0, 48.0);
         continue;
       }
+      if (out.length >= maxFilters) continue;
 
       final fm = filterHdrRx.firstMatch(line);
       if (fm != null) {
@@ -1003,12 +1025,26 @@ class DdcCodec {
         final fc = double.tryParse(normNum(fcMatch.group(1)!)) ?? 0.0;
         final gainMatch = gainRx.firstMatch(rest);
         final qMatch = qRx.firstMatch(rest);
+        final slopeMatch =
+            (type == DdcFilterType.lowShelf || type == DdcFilterType.highShelf)
+                ? slopeDbRx.firstMatch(rest)
+                : null;
         final gain = gainMatch != null
             ? (double.tryParse(normNum(gainMatch.group(1)!)) ?? 0.0)
             : 0.0;
-        final q = qMatch != null
-            ? (double.tryParse(normNum(qMatch.group(1)!)) ?? 1.0)
-            : 0.7071;
+        double q;
+        if (qMatch != null) {
+          final parsedQ = double.tryParse(normNum(qMatch.group(1)!)) ?? 1.0;
+          // Negative Q flips RBJ alpha sign (poles outside unit circle): use abs();
+          // zero Q falls back cleanly to 0.7071 instead of extreme Q=0.05.
+          q = parsedQ.abs() < 1e-6 ? 0.7071 : parsedQ.abs();
+        } else if (slopeMatch != null) {
+          final parsedSlope =
+              double.tryParse(normNum(slopeMatch.group(1)!)) ?? 10.8;
+          q = shelfSlopeToSafeQ(parsedSlope);
+        } else {
+          q = 0.7071;
+        }
         if (!fc.isFinite || !gain.isFinite || !q.isFinite || fc <= 0.0) continue;
         out.add(DdcCalibrationPoint(
           type: type,
@@ -1025,9 +1061,10 @@ class DdcCodec {
         final type = DdcFilterType.fromName(tm.group(1)!);
         final fc = double.tryParse(normNum(tm.group(2)!)) ?? 0.0;
         final gain = double.tryParse(normNum(tm.group(3)!)) ?? 0.0;
-        final q = tm.group(4) != null
+        final rawQ = tm.group(4) != null
             ? (double.tryParse(normNum(tm.group(4)!)) ?? 1.0)
             : 0.7071;
+        final q = rawQ.abs() < 1e-6 ? 0.7071 : rawQ.abs();
         if (fc.isFinite && gain.isFinite && q.isFinite && fc >= 10.0 && fc <= 22000.0) {
           out.add(DdcCalibrationPoint(
             type: type,
@@ -1044,11 +1081,17 @@ class DdcCodec {
 
   /// Parses a target frequency-response CSV/TXT (`freq, dB` or `freq dB` or `GraphicEQ: f g; ...`).
   static List<({double freqHz, double db})> parseFrequencyResponseCsv(String text) {
-    final trimmed = text.trim();
+    const int maxInputChars = 2 * 1024 * 1024;
+    const int maxPoints = 16384;
+    final bounded = text.length > maxInputChars
+        ? text.substring(0, maxInputChars)
+        : text;
+    final trimmed = bounded.trim();
     if (trimmed.toLowerCase().startsWith('graphiceq:')) {
       final body = trimmed.substring(trimmed.indexOf(':') + 1);
       final pts = <({double freqHz, double db})>[];
       for (final seg in body.split(';')) {
+        if (pts.length >= maxPoints) break;
         final parts = seg.trim().split(RegExp(r'[\s]+'));
         if (parts.length >= 2) {
           final f = double.tryParse(parts[0].replaceAll(',', '.'));
@@ -1063,7 +1106,8 @@ class DdcCodec {
     }
 
     final pts = <({double freqHz, double db})>[];
-    for (final raw in text.split(RegExp(r'\r?\n'))) {
+    for (final raw in bounded.split(RegExp(r'\r?\n'))) {
+      if (pts.length >= maxPoints) break;
       final line = raw.trim();
       if (line.isEmpty || line.startsWith('#') || line.startsWith('*')) continue;
       final parts = line.split(RegExp(r'[,;\t\s]+'));

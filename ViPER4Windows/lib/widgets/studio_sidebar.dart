@@ -173,13 +173,6 @@ class _StudioSidebarState extends State<StudioSidebar> {
     StudioNavItem.driver,
   ];
 
-  static const List<String> _quickOledIds = [
-    'bloodRed',
-    'oledWhite',
-    'electricCyan',
-    'solarAmber',
-  ];
-
   @override
   void dispose() {
     _themeFlyout.dispose();
@@ -191,17 +184,12 @@ class _StudioSidebarState extends State<StudioSidebar> {
       _themeFlyout.close();
       return;
     }
-    final quickThemes = <ViperTheme>[
-      ...ViperTheme.themes.where((t) => t.isStudio),
-      for (final id in _quickOledIds)
-        ...ViperTheme.themes.where((t) => t.isOled && t.id == id),
-    ];
 
     _themeFlyout.showFlyout<void>(
       barrierColor: Colors.transparent,
       placementMode: FlyoutPlacementMode.topLeft,
       builder: (ctx) => Container(
-        width: 224,
+        width: 236,
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
           color: AppColors.panelBackground,
@@ -215,7 +203,7 @@ class _StudioSidebarState extends State<StudioSidebar> {
             Padding(
               padding: const EdgeInsets.fromLTRB(6, 2, 6, 6),
               child: Text(
-                'CONSOLE SKIN',
+                'CONSOLE SKIN (${ViperTheme.themes.length})',
                 style: TextStyle(
                   fontFamily: 'Consolas',
                   fontSize: 9.5,
@@ -226,13 +214,29 @@ class _StudioSidebarState extends State<StudioSidebar> {
               ),
             ),
             ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 280),
+              constraints: const BoxConstraints(maxHeight: 340),
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (final theme in quickThemes) _buildThemeRow(ctx, theme),
+                    for (final cat in ViperThemeCategory.values) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(6, 6, 6, 3),
+                        child: Text(
+                          cat.sectionLabel,
+                          style: TextStyle(
+                            fontFamily: 'Consolas',
+                            fontSize: 8.2,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.6,
+                            color: AppColors.disabledText,
+                          ),
+                        ),
+                      ),
+                      for (final theme in ViperTheme.themes.where((t) => t.category == cat))
+                        _buildThemeRow(ctx, theme),
+                    ],
                   ],
                 ),
               ),

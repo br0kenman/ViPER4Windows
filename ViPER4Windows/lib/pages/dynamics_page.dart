@@ -1204,7 +1204,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
     return EffectCard(
       title: l.speakerOptimization,
       subtitle:
-          'Fixed acoustic voicing curve for compact speakers (applies in both HP and SPK profiles)',
+          'Fixed acoustic voicing curve for compact speakers (applies in both Headphone and Speaker profiles)',
       toggleKey: const ValueKey('effect_card_toggle_speaker_optimization'),
       masterEnabled: state.masterEnabled,
       enabled: state.active.speakerCorrection.enabled,

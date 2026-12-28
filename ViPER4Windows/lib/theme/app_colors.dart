@@ -6,6 +6,7 @@ abstract final class AppColors {
 
   static bool get isStudio => _theme.isStudio;
   static bool get isOled => _theme.isOled;
+  static bool get noGradients => _theme.noGradients;
 
   static Color get background => _theme.background;
   static Color get panelBackground => _theme.panelBackground;
@@ -22,18 +23,24 @@ abstract final class AppColors {
   static Color get disabledText => _theme.disabledText;
   static Color get enabledText => _theme.enabledText;
 
-  static Color get hairline => _theme.isStudio
+  static Color get hairline => _theme.noGradients
       ? _theme.cardBorder
-      : Color.lerp(_theme.cardBorder, Colors.white, 0.14)!;
-  static Color get hairlineHover => _theme.isStudio
-      ? Color.lerp(_theme.cardBorder, Colors.white, 0.24)!
-      : Color.lerp(_theme.cardBorder, Colors.white, 0.34)!;
+      : (_theme.isStudio
+            ? _theme.cardBorder
+            : Color.lerp(_theme.cardBorder, Colors.white, 0.14)!);
+  static Color get hairlineHover => _theme.noGradients
+      ? _theme.accent
+      : (_theme.isStudio
+            ? Color.lerp(_theme.cardBorder, Colors.white, 0.24)!
+            : Color.lerp(_theme.cardBorder, Colors.white, 0.34)!);
   static Color get recessedSurface => _theme.recessedSurface;
-  static Color get surfaceHover => Color.lerp(
-    _theme.recessedSurface,
-    Colors.white,
-    _theme.isStudio ? 0.08 : 0.10,
-  )!;
+  static Color get surfaceHover => _theme.noGradients
+      ? _theme.buttonActive
+      : Color.lerp(
+          _theme.recessedSurface,
+          Colors.white,
+          _theme.isStudio ? 0.08 : 0.10,
+        )!;
   static Color get meterWell => _theme.meterWell;
 
   static Color get knobBody => _theme.knobBody;
@@ -41,8 +48,9 @@ abstract final class AppColors {
   static Color get knobTrack => Colors.white.withValues(alpha: 0.18);
   static Color get crtBg => _theme.crtBg;
   static Color get crtGrid => _theme.crtGrid;
-  static Color get bevelTop =>
-      Colors.white.withValues(alpha: _theme.isStudio ? 0.08 : 0.05);
+  static Color get bevelTop => _theme.noGradients
+      ? Colors.transparent
+      : Colors.white.withValues(alpha: _theme.isStudio ? 0.08 : 0.05);
   static Color get vuCream => const Color(0xFFE8DEC6);
   static Color get vuAmber => const Color(0xFFFF8C00);
 
@@ -52,9 +60,11 @@ abstract final class AppColors {
       _theme.accent.computeLuminance() > 0.1791 ? Colors.black : Colors.white;
 
   /// High-legibility accent color for text and numeric readouts on dark surfaces.
-  static Color get accentText => _theme.accent.computeLuminance() < 0.28
-      ? Color.lerp(_theme.accent, Colors.white, 0.42)!
-      : _theme.accent;
+  static Color get accentText =>
+      _theme.accentTextOverride ??
+      (_theme.accent.computeLuminance() < 0.28
+          ? Color.lerp(_theme.accent, Colors.white, 0.42)!
+          : _theme.accent);
 
   /// WCAG AA (>= 4.5:1) semantic text and status colors on dark console surfaces.
   static Color get success => const Color(0xFF4ADE80);

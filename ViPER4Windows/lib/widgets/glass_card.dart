@@ -24,21 +24,25 @@ class GlassCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bg = backgroundColor ?? AppColors.cardBackground;
+    final flat = AppColors.noGradients;
     return Container(
       width: width,
       height: height,
       padding: padding ?? const EdgeInsets.all(11),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          stops: const [0.0, 0.025, 1.0],
-          colors: [
-            Color.lerp(bg, Colors.white, AppColors.isStudio ? 0.06 : 0.03)!,
-            bg,
-            bg,
-          ],
-        ),
+        color: flat ? bg : null,
+        gradient: flat
+            ? null
+            : LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: const [0.0, 0.025, 1.0],
+                colors: [
+                  Color.lerp(bg, Colors.white, AppColors.isStudio ? 0.06 : 0.03)!,
+                  bg,
+                  bg,
+                ],
+              ),
         borderRadius: BorderRadius.circular(2.5),
         border: Border.all(
           color: borderColor ?? AppColors.hairline,

@@ -62,11 +62,11 @@ Future<void> _pumpTestShell(
 }
 
 void main() {
-  group('WCAG 2.1 AA Contrast & Curated 8-Theme Suite', () {
-    test('Exactly 8 curated themes (4 Studio + 4 OLED) with full WCAG AA >= 4.5:1 across all surfaces', () async {
-      expect(ViperTheme.themes.length, equals(8));
-      expect(ViperTheme.themes.where((t) => t.isStudio).length, equals(4));
-      expect(ViperTheme.themes.where((t) => t.isOled).length, equals(4));
+  group('WCAG 2.1 AA Contrast & Curated 16-Theme Suite', () {
+    test('Exactly 16 curated themes (11 Studio/Pastel/Lab + 5 Pure OLED) with full WCAG AA >= 4.5:1 across all surfaces', () async {
+      expect(ViperTheme.themes.length, equals(16));
+      expect(ViperTheme.themes.where((t) => t.isStudio).length, equals(11));
+      expect(ViperTheme.themes.where((t) => t.isOled).length, equals(5));
 
       final prevThemeId = ThemeController.instance.current.id;
       addTearDown(() => ThemeController.instance.setTheme(prevThemeId));

@@ -79,6 +79,9 @@ void ViPEREmitDspLog(const char *level, const char *fmt, ...) {
 ViPER::ViPER() :
     processFrameCount(0),
     samplingRate(VIPER_DEFAULT_SAMPLING_RATE),
+    visualizerL(true),
+    visualizerR(true),
+    preVisualizer(false),
     statsMapHandle(NULL),
     sharedStats(nullptr),
     lastGuiHeartbeat(0),
@@ -89,6 +92,9 @@ ViPER::ViPER() :
     parametricEQ() {
     VIPER_LOGI("Welcome to ViPER FX");
     VIPER_LOGI("Current version is %s (%d)", VERSION_NAME, VERSION_CODE);
+    // Stagger Pre-FX long-tier (32K/64K) FFT onto the opposite hop phase from L+R
+    // so audiodg.exe never runs 3x 64K FFTs in one 10 ms audio callback.
+    preVisualizer.setLongTierPhaseOffset(2);
 
     // Open existing Stats_v4 SHM first with RW+READ_CONTROL access so concurrent APO instances
     // running as LOCAL SERVICE never fail with ERROR_ACCESS_DENIED when
@@ -380,7 +386,7 @@ bool ViPER::TryClaimStatsOwnership(float blockPeak, uint64_t nowMs) {
     return false;
 }
 
-void ViPER::process(std::vector<double> &buffer, uint32_t size) {
+void ViPER::process(std::vector<double> &buffer, uint32_t size, bool deferStatsPublish) {
     LARGE_INTEGER startTime, endTime;
     QueryPerformanceCounter(&startTime);
 
@@ -780,8 +786,8 @@ calc_stats:
                 const double sr = (this->samplingRate >= 8000u) ? (double)this->samplingRate : 48000.0;
                 const double aRms = 1.0 - exp(-1.0 / (0.050 * sr));
                 const double aVu = 1.0 - exp(-1.0 / (0.300 * sr));
-                const double aCorr = 1.0 - exp(-1.0 / (0.180 * sr));
-                const double aEng = 1.0 - exp(-1.0 / (0.060 * sr));
+                const double aCorr = 1.0 - exp(-1.0 / (0.120 * sr));
+                const double aEng = 1.0 - exp(-1.0 / (0.025 * sr));
                 // Keep ~5.3 ms stereometer/oscilloscope visual time window across
                 // 44.1 / 48 / 96 / 128 / 192 / 384 kHz (1:1 at <=48 kHz, 4:1 @ 192 kHz, 8:1 @ 384 kHz).
                 const uint32_t stereoDecim = (this->samplingRate > 48000u)
@@ -880,145 +886,37 @@ calc_stats:
                 );
             }
 
-            // Single-writer try-lock guarantees statsWriteSeq is NEVER corrupted
-            // by two concurrent APO threads (non-blocking on RT thread).
-            StatsWriteTryGuard writeGuard;
-            if (writeGuard.locked) {
-                // True atomic seqlock begin (odd = writing in progress).
-                InterlockedIncrement(reinterpret_cast<volatile LONG *>(&this->sharedStats->statsWriteSeq));
-                MemoryBarrier();
-
-                this->sharedStats->inputPeakL = this->peakEnvInL;
-                this->sharedStats->inputPeakR = this->peakEnvInR;
-                this->sharedStats->outputPeakL = this->peakEnvOutL;
-                this->sharedStats->outputPeakR = this->peakEnvOutR;
-                this->sharedStats->cpuMicroseconds = (uint32_t)dspCpuUs;
-                this->sharedStats->blockFrames = size;
-                this->sharedStats->vizCpuMicroseconds = vizCpuUs;
-                this->sharedStats->rtLockSkipCount =
-                    this->rtLockSkipCount.load(std::memory_order_relaxed);
-
-                if (guiActive) {
-                    this->sharedStats->outputRmsL = (float)sqrt(std::max(0.0, this->rmsSqL));
-                    this->sharedStats->outputRmsR = (float)sqrt(std::max(0.0, this->rmsSqR));
-                    this->sharedStats->outputVuL = (float)sqrt(std::max(0.0, this->vuSqL));
-                    this->sharedStats->outputVuR = (float)sqrt(std::max(0.0, this->vuSqR));
-
-                    const double momP = std::max(1e-12, this->lufsMomPower);
-                    const double shP = std::max(1e-12, this->lufsShortPower);
-                    this->sharedStats->lufsMomentary = (float)(-0.691 + 10.0 * log10(momP));
-                    this->sharedStats->lufsShortTerm = (float)(-0.691 + 10.0 * log10(shP));
-
-                    auto calcCorr = [this](int idx) -> float {
-                        const double denom = sqrt(std::max(0.0, this->corrSqL[idx] * this->corrSqR[idx]));
-                        if (denom < 1e-10) return 0.0f;
-                        const double r = this->corrDot[idx] / denom;
-                        return (float)std::clamp(r, -1.0, 1.0);
-                    };
-                    this->sharedStats->corrOverall = calcCorr(0);
-                    this->sharedStats->corrLow = calcCorr(1);
-                    this->sharedStats->corrMid = calcCorr(2);
-                    this->sharedStats->corrHigh = calcCorr(3);
-
-                    this->sharedStats->energyLow = (float)sqrt(std::max(0.0, this->bandEnergy[0]));
-                    this->sharedStats->energyMid = (float)sqrt(std::max(0.0, this->bandEnergy[1]));
-                    this->sharedStats->energyHigh = (float)sqrt(std::max(0.0, this->bandEnergy[2]));
-
-                    this->visualizerL.getBandsAndPeaks(
-                        this->sharedStats->visualizerBandsL,
-                        this->sharedStats->visualizerPeaksL
-                    );
-                    this->visualizerR.getBandsAndPeaks(
-                        this->sharedStats->visualizerBandsR,
-                        this->sharedStats->visualizerPeaksR
-                    );
-                    memcpy(
-                        this->sharedStats->visualizerBandsMid,
-                        this->cachedMidBands.data(),
-                        sizeof(this->sharedStats->visualizerBandsMid)
-                    );
-                    memcpy(
-                        this->sharedStats->visualizerBandsSide,
-                        this->cachedSideBands.data(),
-                        sizeof(this->sharedStats->visualizerBandsSide)
-                    );
-
-                    // Unwrap continuous stereo ring buffers oldest -> newest
-                    for (uint32_t i = 0; i < 256; ++i) {
-                        const uint32_t idx = (this->stereoRingPos + i) & 255u;
-                        this->sharedStats->stereoL[i] = this->stereoRingL[idx];
-                        this->sharedStats->stereoR[i] = this->stereoRingR[idx];
-                    }
-                    for (uint32_t i = 0; i < 128; ++i) {
-                        const uint32_t idx = (this->stereoBandRingPos + i) & 127u;
-                        this->sharedStats->stereoLowL[i] = this->stereoLowRingL[idx];
-                        this->sharedStats->stereoLowR[i] = this->stereoLowRingR[idx];
-                        this->sharedStats->stereoMidL[i] = this->stereoMidRingL[idx];
-                        this->sharedStats->stereoMidR[i] = this->stereoMidRingR[idx];
-                        this->sharedStats->stereoHighL[i] = this->stereoHighRingL[idx];
-                        this->sharedStats->stereoHighR[i] = this->stereoHighRingR[idx];
-                    }
-
-                    // Rising-edge zero-crossing triggered waveform for crisp Oscilloscope
-                    int triggerIdxL = -1;
-                    constexpr double triggerThreshold = 0.005;
-                    for (int i = 0; i < (int)size - 128; i++) {
-                        const double current = buffer[i * 2];
-                        const double next = buffer[(i + 1) * 2];
-                        if (current < 0.0 && next >= 0.0 && (next - current) > triggerThreshold) {
-                            triggerIdxL = i;
-                            break;
-                        }
-                    }
-                    if (triggerIdxL == -1) {
-                        for (int i = 0; i < (int)size - 128; i++) {
-                            const double current = buffer[i * 2];
-                            const double next = buffer[(i + 1) * 2];
-                            if (current < 0.0 && next >= 0.0) {
-                                triggerIdxL = i;
-                                break;
-                            }
-                        }
-                    }
-                    if (triggerIdxL == -1) triggerIdxL = 0;
-
-                    for (int i = 0; i < 128; i++) {
-                        const int idx = triggerIdxL + i;
-                        if (idx < (int)size) {
-                            this->sharedStats->waveformL[i] = static_cast<float>(buffer[idx * 2]);
-                            this->sharedStats->waveformR[i] = static_cast<float>(buffer[idx * 2 + 1]);
-                        } else {
-                            this->sharedStats->waveformL[i] = 0.0f;
-                            this->sharedStats->waveformR[i] = 0.0f;
-                        }
-                    }
-
-                    // SharedStats v4 Pro Telemetry (#1, #3, #6, #7, #10, #11)
-                    memcpy(
-                        this->sharedStats->preFxBands,
-                        this->cachedPreFxBands.data(),
-                        sizeof(this->sharedStats->preFxBands)
-                    );
-                    const float tpLinL = this->softwareLimiters[0].GetTruePeakLinearL();
-                    const float tpLinR = this->softwareLimiters[0].GetTruePeakLinearR();
-                    this->sharedStats->truePeakDbL = (tpLinL > 1e-5f) ? (20.0f * std::log10(tpLinL)) : -96.0f;
-                    this->sharedStats->truePeakDbR = (tpLinR > 1e-5f) ? (20.0f * std::log10(tpLinR)) : -96.0f;
-                    this->sharedStats->truePeakGrDb = this->softwareLimiters[0].GetGainReductionDb();
-                    this->sharedStats->loudnessMatchGainDb = this->loudnessMatchGainDb;
-                    this->sharedStats->preFxLufsMomentary = static_cast<float>(
-                        -0.691 + 10.0 * log10(std::max(1e-12, this->preLufsMomPower))
-                    );
-                    this->sharedStats->signalGenCurrentHz = this->signalGenerator.GetCurrentFreqHz();
-                    memcpy(
-                        this->sharedStats->stagePeakDb,
-                        this->stagePeakDb.data(),
-                        sizeof(this->sharedStats->stagePeakDb)
-                    );
+            if (deferStatsPublish) {
+                if (this->pendingProcessStatsReady) {
+                    this->pendingBlockFrames += size;
+                    this->pendingDspCpuUs += static_cast<uint32_t>(dspCpuUs);
+                    this->pendingVizCpuUs += vizCpuUs;
+                    this->pendingGuiActive = this->pendingGuiActive || guiActive;
+                } else {
+                    this->pendingProcessStatsReady = true;
+                    this->pendingBlockFrames = size;
+                    this->pendingDspCpuUs = static_cast<uint32_t>(dspCpuUs);
+                    this->pendingVizCpuUs = vizCpuUs;
+                    this->pendingGuiActive = guiActive;
                 }
+                this->pendingStatsOwner = true;
+            } else {
+                // Single-writer try-lock guarantees statsWriteSeq is NEVER corrupted
+                // by two concurrent APO threads (non-blocking on RT thread).
+                StatsWriteTryGuard writeGuard;
+                if (writeGuard.locked) {
+                    // True atomic seqlock begin (odd = writing in progress).
+                    InterlockedIncrement(reinterpret_cast<volatile LONG *>(&this->sharedStats->statsWriteSeq));
+                    MemoryBarrier();
 
-                // Atomic seqlock end (even = committed stable snapshot).
-                MemoryBarrier();
-                InterlockedIncrement(reinterpret_cast<volatile LONG *>(&this->sharedStats->statsWriteSeq));
+                    this->WriteProcessStatsFieldsLocked(
+                        size, static_cast<uint32_t>(dspCpuUs), vizCpuUs, guiActive
+                    );
+
+                    // Atomic seqlock end (even = committed stable snapshot).
+                    MemoryBarrier();
+                    InterlockedIncrement(reinterpret_cast<volatile LONG *>(&this->sharedStats->statsWriteSeq));
+                }
             }
         }
     }
@@ -1027,6 +925,135 @@ calc_stats:
         VIPER_LOGE("Exception caught in ViPER::process! Bypassing block.");
         SimdDouble::ZeroDouble(buffer.data(), stereoSamples);
     }
+}
+
+void ViPER::WriteProcessStatsFieldsLocked(
+    uint32_t blockSize, uint32_t dspCpuUs, uint32_t vizCpuUs, bool guiActive
+) {
+    if (!this->sharedStats) return;
+
+    this->sharedStats->inputPeakL = this->peakEnvInL;
+    this->sharedStats->inputPeakR = this->peakEnvInR;
+    this->sharedStats->outputPeakL = this->peakEnvOutL;
+    this->sharedStats->outputPeakR = this->peakEnvOutR;
+    this->sharedStats->cpuMicroseconds = dspCpuUs;
+    this->sharedStats->blockFrames = blockSize;
+    this->sharedStats->vizCpuMicroseconds = vizCpuUs;
+    this->sharedStats->rtLockSkipCount =
+        this->rtLockSkipCount.load(std::memory_order_relaxed);
+
+    if (!guiActive) return;
+
+    this->sharedStats->outputRmsL = (float)sqrt(std::max(0.0, this->rmsSqL));
+    this->sharedStats->outputRmsR = (float)sqrt(std::max(0.0, this->rmsSqR));
+    this->sharedStats->outputVuL = (float)sqrt(std::max(0.0, this->vuSqL));
+    this->sharedStats->outputVuR = (float)sqrt(std::max(0.0, this->vuSqR));
+
+    const double momP = std::max(1e-12, this->lufsMomPower);
+    const double shP = std::max(1e-12, this->lufsShortPower);
+    this->sharedStats->lufsMomentary = (float)(-0.691 + 10.0 * log10(momP));
+    this->sharedStats->lufsShortTerm = (float)(-0.691 + 10.0 * log10(shP));
+
+    auto calcCorr = [this](int idx) -> float {
+        const double denom = sqrt(std::max(0.0, this->corrSqL[idx] * this->corrSqR[idx]));
+        if (denom < 1e-10) return 0.0f;
+        const double r = this->corrDot[idx] / denom;
+        return (float)std::clamp(r, -1.0, 1.0);
+    };
+    this->sharedStats->corrOverall = calcCorr(0);
+    this->sharedStats->corrLow = calcCorr(1);
+    this->sharedStats->corrMid = calcCorr(2);
+    this->sharedStats->corrHigh = calcCorr(3);
+
+    this->sharedStats->energyLow = (float)sqrt(std::max(0.0, this->bandEnergy[0]));
+    this->sharedStats->energyMid = (float)sqrt(std::max(0.0, this->bandEnergy[1]));
+    this->sharedStats->energyHigh = (float)sqrt(std::max(0.0, this->bandEnergy[2]));
+
+    this->visualizerL.getBandsAndPeaks(
+        this->sharedStats->visualizerBandsL,
+        this->sharedStats->visualizerPeaksL
+    );
+    this->visualizerR.getBandsAndPeaks(
+        this->sharedStats->visualizerBandsR,
+        this->sharedStats->visualizerPeaksR
+    );
+    memcpy(
+        this->sharedStats->visualizerBandsMid,
+        this->cachedMidBands.data(),
+        sizeof(this->sharedStats->visualizerBandsMid)
+    );
+    memcpy(
+        this->sharedStats->visualizerBandsSide,
+        this->cachedSideBands.data(),
+        sizeof(this->sharedStats->visualizerBandsSide)
+    );
+
+    // Unwrap continuous, rate-normalized stereo ring buffers oldest -> newest (~5.3 ms)
+    for (uint32_t i = 0; i < 256; ++i) {
+        const uint32_t idx = (this->stereoRingPos + i) & 255u;
+        this->sharedStats->stereoL[i] = this->stereoRingL[idx];
+        this->sharedStats->stereoR[i] = this->stereoRingR[idx];
+    }
+    for (uint32_t i = 0; i < 128; ++i) {
+        const uint32_t idx = (this->stereoBandRingPos + i) & 127u;
+        this->sharedStats->stereoLowL[i] = this->stereoLowRingL[idx];
+        this->sharedStats->stereoLowR[i] = this->stereoLowRingR[idx];
+        this->sharedStats->stereoMidL[i] = this->stereoMidRingL[idx];
+        this->sharedStats->stereoMidR[i] = this->stereoMidRingR[idx];
+        this->sharedStats->stereoHighL[i] = this->stereoHighRingL[idx];
+        this->sharedStats->stereoHighR[i] = this->stereoHighRingR[idx];
+    }
+
+    // Rising-edge zero-crossing triggered waveform from continuous rate-normalized
+    // stereoL/R[256] (guarantees 256 valid samples even at 2.5 ms @ 192 kHz!).
+    int triggerIdxL = -1;
+    constexpr float triggerThreshold = 0.005f;
+    for (int i = 0; i <= 127; ++i) {
+        const float current = this->sharedStats->stereoL[i];
+        const float next = this->sharedStats->stereoL[i + 1];
+        if (current < 0.0f && next >= 0.0f && (next - current) > triggerThreshold) {
+            triggerIdxL = i;
+            break;
+        }
+    }
+    if (triggerIdxL == -1) {
+        for (int i = 0; i <= 127; ++i) {
+            const float current = this->sharedStats->stereoL[i];
+            const float next = this->sharedStats->stereoL[i + 1];
+            if (current < 0.0f && next >= 0.0f) {
+                triggerIdxL = i;
+                break;
+            }
+        }
+    }
+    if (triggerIdxL == -1) triggerIdxL = 0;
+
+    for (int i = 0; i < 128; ++i) {
+        this->sharedStats->waveformL[i] = this->sharedStats->stereoL[triggerIdxL + i];
+        this->sharedStats->waveformR[i] = this->sharedStats->stereoR[triggerIdxL + i];
+    }
+
+    // SharedStats v4 Pro Telemetry (#1, #3, #6, #7, #10, #11)
+    memcpy(
+        this->sharedStats->preFxBands,
+        this->cachedPreFxBands.data(),
+        sizeof(this->sharedStats->preFxBands)
+    );
+    const float tpLinL = this->softwareLimiters[0].GetTruePeakLinearL();
+    const float tpLinR = this->softwareLimiters[0].GetTruePeakLinearR();
+    this->sharedStats->truePeakDbL = (tpLinL > 1e-5f) ? (20.0f * std::log10(tpLinL)) : -96.0f;
+    this->sharedStats->truePeakDbR = (tpLinR > 1e-5f) ? (20.0f * std::log10(tpLinR)) : -96.0f;
+    this->sharedStats->truePeakGrDb = this->softwareLimiters[0].GetGainReductionDb();
+    this->sharedStats->loudnessMatchGainDb = this->loudnessMatchGainDb;
+    this->sharedStats->preFxLufsMomentary = static_cast<float>(
+        -0.691 + 10.0 * log10(std::max(1e-12, this->preLufsMomPower))
+    );
+    this->sharedStats->signalGenCurrentHz = this->signalGenerator.GetCurrentFreqHz();
+    memcpy(
+        this->sharedStats->stagePeakDb,
+        this->stagePeakDb.data(),
+        sizeof(this->sharedStats->stagePeakDb)
+    );
 }
 
 void ViPER::UpdateStreamTelemetry(
@@ -1038,8 +1065,16 @@ void ViPER::UpdateStreamTelemetry(
     bool isSilent,
     bool inPlace,
     bool masterEnabled,
-    uint32_t apoRegFlags
+    uint32_t apoRegFlags,
+    bool commitProcessStats
 ) {
+    // Always consume deferred flags unconditionally so early returns never leak stale state.
+    const bool hadDeferred = this->pendingProcessStatsReady;
+    const bool deferredOwner = this->pendingStatsOwner;
+    this->pendingProcessStatsReady = false;
+    this->pendingStatsOwner = false;
+    const bool shouldCommitProcess = commitProcessStats && masterEnabled && hadDeferred;
+
     if (!this->sharedStats || sampleRate < 8000u) return;
 
     const uint32_t effCh = (channels > 0u) ? channels : 2u;
@@ -1074,11 +1109,13 @@ void ViPER::UpdateStreamTelemetry(
         }
 
         // Exact 1st-order adjacent-sample Mid/Side differences for Shannon/FLAC VBR estimate
-        float prevL = this->telemetryPrevL;
-        float prevR = this->telemetryPrevR;
+        float prevL = std::isfinite(this->telemetryPrevL) ? this->telemetryPrevL : 0.0f;
+        float prevR = std::isfinite(this->telemetryPrevR) ? this->telemetryPrevR : 0.0f;
         for (uint32_t i = 0; i < frames; ++i) {
-            const float sL = samples[i * effCh];
-            const float sR = (effCh >= 2u) ? samples[i * effCh + 1u] : sL;
+            float sL = samples[i * effCh];
+            float sR = (effCh >= 2u) ? samples[i * effCh + 1u] : sL;
+            if (!std::isfinite(sL)) sL = 0.0f;
+            if (!std::isfinite(sR)) sR = 0.0f;
             const float aL = fabsf(sL);
             const float aR = fabsf(sR);
             if (aL > blockPeak) blockPeak = aL;
@@ -1125,6 +1162,8 @@ void ViPER::UpdateStreamTelemetry(
         if (this->telemetryDeltaMid < 1e-9) this->telemetryDeltaMid = 0.0;
         if (this->telemetryDeltaSide < 1e-9) this->telemetryDeltaSide = 0.0;
     }
+    if (!std::isfinite(this->telemetryDeltaMid)) this->telemetryDeltaMid = 0.0;
+    if (!std::isfinite(this->telemetryDeltaSide)) this->telemetryDeltaSide = 0.0;
 
     // 1.0-second boundary-aligned QPC window + gentle EMA -> true DAC crystal accuracy (~±2 Hz)
     if (this->telemetryWindowAnchored && this->perfFreq.QuadPart > 0) {
@@ -1186,9 +1225,12 @@ void ViPER::UpdateStreamTelemetry(
     this->telemetryStreamFlags = flags;
     this->telemetryApoRegFlags = apoRegFlags;
 
-    // Only the active stats owner publishes telemetry to SharedStats so a silent
-    // companion APO graph never overwrites live bitrate/streamFlags with IDLE/0.
-    if (!this->TryClaimStatsOwnership(isSilent ? 0.0f : blockPeak, GetTickCount64())) {
+    // Arbitrate stats ownership once per block: reuse process()'s ownership verdict
+    // when deferred commit is active so multi-APO takeover hysteresis never double-ticks.
+    const bool isOwner = (shouldCommitProcess && deferredOwner)
+        ? true
+        : this->TryClaimStatsOwnership(isSilent ? 0.0f : blockPeak, GetTickCount64());
+    if (!isOwner) {
         return;
     }
 
@@ -1196,9 +1238,20 @@ void ViPER::UpdateStreamTelemetry(
     StatsWriteTryGuard writeGuard;
     if (!writeGuard.locked) return;
 
-    // Publish atomically via existing SharedStats seqlock
+    // Publish atomically via ONE single SharedStats seqlock transaction
+    // (commits both deferred process() visualizer/meter fields and stream telemetry
+    // while APOProcess still holds mEngineLock).
     InterlockedIncrement(reinterpret_cast<volatile LONG *>(&this->sharedStats->statsWriteSeq));
     MemoryBarrier();
+
+    if (shouldCommitProcess) {
+        this->WriteProcessStatsFieldsLocked(
+            this->pendingBlockFrames,
+            this->pendingDspCpuUs,
+            this->pendingVizCpuUs,
+            this->pendingGuiActive
+        );
+    }
 
     this->sharedStats->apoPid = pid;
     this->sharedStats->apoAudioTid = tid;
@@ -2671,8 +2724,16 @@ void ViPER::ResetMeterState() {
     this->stereoDecimCounter = 0;
     this->cachedMidBands.fill(0.0f);
     this->cachedSideBands.fill(0.0f);
+    this->cachedPreFxBands.fill(0.0f);
+    this->pendingProcessStatsReady = false;
+    this->pendingStatsOwner = false;
+    this->pendingBlockFrames = 0;
+    this->pendingDspCpuUs = 0;
+    this->pendingVizCpuUs = 0;
+    this->pendingGuiActive = false;
     this->visualizerL.reset();
     this->visualizerR.reset();
+    this->preVisualizer.reset();
 }
 
 void ViPER::SetVisualizerFftSize(uint32_t fftSize) {

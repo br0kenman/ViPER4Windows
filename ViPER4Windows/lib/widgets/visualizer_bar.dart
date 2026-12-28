@@ -52,9 +52,9 @@ class _VisualizerBarState extends State<VisualizerBar> {
     'Meter Bar',
   ];
 
-  // Tonal Balance (11) and Mid+Side (12) are exposed as Studio Strip sub-views
-  // so the primary dock strip stays uncluttered across 12 distinct analyzers.
-  static const List<int> _modeOrder = [10, 3, 13, 9, 7, 8, 4, 0, 1, 2, 5, 6];
+  // Primary bottom strip order: Meter Bar, Studio Strip, Spectrum first for clean
+  // workstation ergonomics, followed by analysis, stereo/VU, and time-domain scopes.
+  static const List<int> _modeOrder = [13, 10, 3, 9, 7, 8, 4, 0, 1, 2, 5, 6];
 
   final VisualizerPrefs _prefs = VisualizerPrefs.instance;
   final StudioMeterNativeService _native = StudioMeterNativeService.instance;
@@ -71,6 +71,7 @@ class _VisualizerBarState extends State<VisualizerBar> {
   static const int _maxWaveSlices = 360;
 
   // --- Real-time smoothed / history buffers ---
+  final Stopwatch _clock = Stopwatch()..start();
   SharedStats? _lastProcessedStats;
   int _lastFrameMs = 0;
 
@@ -91,19 +92,19 @@ class _VisualizerBarState extends State<VisualizerBar> {
   // Stereometer 4-frame phosphor trail
   final List<StereoTrailFrame> _stereoTrail = [];
 
-  // VU Peak-Hold, Peak/Clip LEDs & real-dt Analog Needle physics
+  // VU Peak-Hold, Peak/Clip LEDs & time-based (dt) Analog Needle physics
   double _vuHoldL = 0.0;
   double _vuHoldR = 0.0;
-  int _vuHoldTimerL = 0;
-  int _vuHoldTimerR = 0;
+  double _vuHoldRemainL = 0.0;
+  double _vuHoldRemainR = 0.0;
   bool _vuClipL = false;
   bool _vuClipR = false;
   bool _vuPeakWarnL = false;
   bool _vuPeakWarnR = false;
-  int _vuClipTimerL = 0;
-  int _vuClipTimerR = 0;
-  int _vuPeakTimerL = 0;
-  int _vuPeakTimerR = 0;
+  double _vuClipRemainL = 0.0;
+  double _vuClipRemainR = 0.0;
+  double _vuPeakRemainL = 0.0;
+  double _vuPeakRemainR = 0.0;
   double _vuNeedleL = -20.0;
   double _vuNeedleR = -20.0;
   double _vuVelL = 0.0;
@@ -242,10 +243,10 @@ class _VisualizerBarState extends State<VisualizerBar> {
     _lastProcessedStats = stats;
     _lastActive = active;
 
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    final int nowMs = _clock.elapsedMilliseconds;
     final double dt = _lastFrameMs == 0
-        ? 0.033
-        : ((nowMs - _lastFrameMs) / 1000.0).clamp(0.008, 0.12);
+        ? 0.016
+        : ((nowMs - _lastFrameMs) / 1000.0).clamp(0.004, 0.12);
     _lastFrameMs = nowMs;
 
     if (!active) {
@@ -298,9 +299,9 @@ class _VisualizerBarState extends State<VisualizerBar> {
       final double smooth = _prefs.spectrumSmoothing.clamp(0.0, 1.0);
       // Pro DAW dB-domain asymmetric attack/release metering physics:
       // - Attack: instantaneous (0 ms lag) when smoothing <= 0.12 so transients snap immediately!
-      // - Release: calibrated gravity in dB/sec (92 dB/s at 0% -> 14 dB/s at 100%)
-      //   so single-frame FFT Hann-window phase dips never strobe -6 dB -> -66 dB!
-      final double releaseDbPerSec = 92.0 * (1.0 - smooth) + 14.0 * smooth;
+      // - Release: calibrated gravity in dB/sec (132 dB/s at 0% -> 16 dB/s at 100%)
+      //   for razor-sharp EDM kick/vocal response without Hann-window strobing.
+      final double releaseDbPerSec = 132.0 * (1.0 - smooth) + 16.0 * smooth;
       final double releaseFactor = math
           .pow(10.0, -(releaseDbPerSec * dt) / 20.0)
           .toDouble()
@@ -459,21 +460,22 @@ class _VisualizerBarState extends State<VisualizerBar> {
 
       if (!_vuHoldL.isFinite) _vuHoldL = 0.0;
       if (!_vuHoldR.isFinite) _vuHoldR = 0.0;
+      final double vuHoldDecay = math.pow(10.0, -(20.0 * dt) / 20.0).toDouble();
       if (pL >= _vuHoldL) {
         _vuHoldL = pL;
-        _vuHoldTimerL = 32; // ~1s hold
-      } else if (_vuHoldTimerL > 0) {
-        _vuHoldTimerL--;
+        _vuHoldRemainL = 0.65;
+      } else if (_vuHoldRemainL > 0.0) {
+        _vuHoldRemainL = math.max(0.0, _vuHoldRemainL - dt);
       } else {
-        _vuHoldL *= math.pow(0.90, dt * 30.0).toDouble();
+        _vuHoldL *= vuHoldDecay;
       }
       if (pR >= _vuHoldR) {
         _vuHoldR = pR;
-        _vuHoldTimerR = 32;
-      } else if (_vuHoldTimerR > 0) {
-        _vuHoldTimerR--;
+        _vuHoldRemainR = 0.65;
+      } else if (_vuHoldRemainR > 0.0) {
+        _vuHoldRemainR = math.max(0.0, _vuHoldRemainR - dt);
       } else {
-        _vuHoldR *= math.pow(0.90, dt * 30.0).toDouble();
+        _vuHoldR *= vuHoldDecay;
       }
 
       final double pkDbL = VizMath.ampToDb(pL, floorDb: -96.0) + _prefs.vuCalDb;
@@ -481,71 +483,69 @@ class _VisualizerBarState extends State<VisualizerBar> {
 
       if (pkDbL >= _prefs.vuClipThresholdDb) {
         _vuClipL = true;
-        _vuClipTimerL = 45;
-      } else if (_vuClipTimerL > 0) {
-        _vuClipTimerL--;
-        if (_vuClipTimerL == 0) _vuClipL = false;
+        _vuClipRemainL = 0.75;
+      } else if (_vuClipRemainL > 0.0) {
+        _vuClipRemainL = math.max(0.0, _vuClipRemainL - dt);
+        if (_vuClipRemainL <= 0.0) _vuClipL = false;
       }
       if (pkDbR >= _prefs.vuClipThresholdDb) {
         _vuClipR = true;
-        _vuClipTimerR = 45;
-      } else if (_vuClipTimerR > 0) {
-        _vuClipTimerR--;
-        if (_vuClipTimerR == 0) _vuClipR = false;
+        _vuClipRemainR = 0.75;
+      } else if (_vuClipRemainR > 0.0) {
+        _vuClipRemainR = math.max(0.0, _vuClipRemainR - dt);
+        if (_vuClipRemainR <= 0.0) _vuClipR = false;
       }
       if (pkDbL >= _prefs.vuPeakThresholdDb) {
         _vuPeakWarnL = true;
-        _vuPeakTimerL = 24;
-      } else if (_vuPeakTimerL > 0) {
-        _vuPeakTimerL--;
-        if (_vuPeakTimerL == 0) _vuPeakWarnL = false;
+        _vuPeakRemainL = 0.40;
+      } else if (_vuPeakRemainL > 0.0) {
+        _vuPeakRemainL = math.max(0.0, _vuPeakRemainL - dt);
+        if (_vuPeakRemainL <= 0.0) _vuPeakWarnL = false;
       }
       if (pkDbR >= _prefs.vuPeakThresholdDb) {
         _vuPeakWarnR = true;
-        _vuPeakTimerR = 24;
-      } else if (_vuPeakTimerR > 0) {
-        _vuPeakTimerR--;
-        if (_vuPeakTimerR == 0) _vuPeakWarnR = false;
+        _vuPeakRemainR = 0.40;
+      } else if (_vuPeakRemainR > 0.0) {
+        _vuPeakRemainR = math.max(0.0, _vuPeakRemainR - dt);
+        if (_vuPeakRemainR <= 0.0) _vuPeakWarnR = false;
       }
 
-      final double driveL;
-      final double driveR;
-      final double stiffness;
-      final double damping;
-      if (_prefs.vuBallistics == 'Classic VU') {
-        driveL = vuL > 0.0 ? vuL : rmsL;
-        driveR = vuR > 0.0 ? vuR : rmsR;
-        stiffness = 150.0;
-        damping = 19.0;
-      } else if (_prefs.vuBallistics == 'Fast PPM') {
-        driveL = rmsL;
-        driveR = rmsR;
-        stiffness = 280.0;
-        damping = 24.0;
-      } else {
-        driveL = pL * 0.78 + rmsL * 0.22;
-        driveR = pR * 0.78 + rmsR * 0.22;
-        stiffness = 520.0;
-        damping = 30.0;
-      }
-      if (!_vuNeedleL.isFinite || !_vuVelL.isFinite) {
-        _vuNeedleL = -20.0;
-        _vuVelL = 0.0;
-      }
-      if (!_vuNeedleR.isFinite || !_vuVelR.isFinite) {
-        _vuNeedleR = -20.0;
-        _vuVelR = 0.0;
-      }
+      final dL = VuBallisticsSolver.resolveDrive(
+        ballistics: _prefs.vuBallistics,
+        peak: pL,
+        rms: rmsL,
+        vu: vuL,
+      );
+      final dR = VuBallisticsSolver.resolveDrive(
+        ballistics: _prefs.vuBallistics,
+        peak: pR,
+        rms: rmsR,
+        vu: vuR,
+      );
       final double targetVuDbL =
-          (VizMath.ampToDb(driveL, floorDb: -48.0) + 14.0 + _prefs.vuCalDb).clamp(-20.0, 3.0);
+          (VizMath.ampToDb(dL.drive, floorDb: -48.0) + 14.0 + _prefs.vuCalDb).clamp(-20.0, 3.0);
       final double targetVuDbR =
-          (VizMath.ampToDb(driveR, floorDb: -48.0) + 14.0 + _prefs.vuCalDb).clamp(-20.0, 3.0);
-      _vuVelL = (_vuVelL + ((targetVuDbL - _vuNeedleL) * stiffness - _vuVelL * damping) * dt)
-          .clamp(-240.0, 240.0);
-      _vuNeedleL = (_vuNeedleL + _vuVelL * dt).clamp(-20.0, 3.0);
-      _vuVelR = (_vuVelR + ((targetVuDbR - _vuNeedleR) * stiffness - _vuVelR * damping) * dt)
-          .clamp(-240.0, 240.0);
-      _vuNeedleR = (_vuNeedleR + _vuVelR * dt).clamp(-20.0, 3.0);
+          (VizMath.ampToDb(dR.drive, floorDb: -48.0) + 14.0 + _prefs.vuCalDb).clamp(-20.0, 3.0);
+      final resL = VuBallisticsSolver.step(
+        currentDb: _vuNeedleL,
+        currentVel: _vuVelL,
+        targetDb: targetVuDbL,
+        omega: dL.omega,
+        zeta: dL.zeta,
+        dt: dt,
+      );
+      final resR = VuBallisticsSolver.step(
+        currentDb: _vuNeedleR,
+        currentVel: _vuVelR,
+        targetDb: targetVuDbR,
+        omega: dR.omega,
+        zeta: dR.zeta,
+        dt: dt,
+      );
+      _vuNeedleL = resL.db;
+      _vuVelL = resL.vel;
+      _vuNeedleR = resR.db;
+      _vuVelR = resR.vel;
     }
 
     // Waveform scrolling / static sweep slices (fixed 360-slice ring; speed zooms smoothly in painter)

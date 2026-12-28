@@ -776,24 +776,40 @@ void main() {
     );
 
     testWidgets(
-      'OutputPage Hotkey Slot keeps SearchableFileSelector width constant when assigning/clearing preset',
+      'SearchableFileSelector keeps width constant when assigning/clearing preset',
       (tester) async {
-        final state = await _pumpScrollTest(
+        final selected = ValueNotifier<String>('');
+        addTearDown(selected.dispose);
+        await _pumpScrollTest(
           tester,
-          const OutputPage(),
-          size: const Size(1280, 900),
+          Center(
+            child: SizedBox(
+              width: 360,
+              child: ValueListenableBuilder<String>(
+                valueListenable: selected,
+                builder: (_, val, _) => SearchableFileSelector(
+                  title: 'Select Preset',
+                  items: const ['storm', 'studio_flat', 'edm_reference'],
+                  selectedItem: val,
+                  emptyLabel: 'None',
+                  onSelected: (v) => selected.value = v,
+                ),
+              ),
+            ),
+          ),
+          size: const Size(800, 400),
         );
         final selectorFinder = find.byType(SearchableFileSelector).first;
         final wEmpty = tester.getSize(selectorFinder).width;
 
-        state.setQuickPresetSlot(0, 'storm');
+        selected.value = 'storm';
         await tester.pump();
         final wAssigned = tester.getSize(selectorFinder).width;
         expect(
           (wAssigned - wEmpty).abs(),
           lessThanOrEqualTo(0.1),
           reason:
-              'OutputPage Hotkey SearchableFileSelector width shifted on assign: $wEmpty -> $wAssigned',
+              'SearchableFileSelector width shifted on assign: $wEmpty -> $wAssigned',
         );
         expect(tester.takeException(), isNull);
       },

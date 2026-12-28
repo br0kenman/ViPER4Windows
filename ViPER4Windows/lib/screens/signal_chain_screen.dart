@@ -146,7 +146,7 @@ class _SignalChainScreenState extends State<SignalChainScreen> {
         break;
       case 4:
         if (s.reverb.enabled) active.add('Reverb');
-        if (s.speakerCorrection.enabled) active.add('SpkCorr');
+        if (s.speakerCorrection.enabled) active.add('SpeakerCorr');
         break;
       case 5:
         if (s.lufs.enabled) active.add('LUFS');

@@ -744,6 +744,22 @@ class _VisualizerSettingsDrawerState extends State<VisualizerSettingsDrawer> {
                   (v) => _prefs.update(() => _prefs.vuChannel = v),
                   labelMap: const {'Stereo': 'ST'},
                 ),
+                const SizedBox(height: 5),
+                _rowLabel('Ballistics'),
+                Wrap(
+                  spacing: 3,
+                  runSpacing: 3,
+                  children: [
+                    for (final b in VisualizerPrefs.vuBallisticsOptions)
+                      _miniChip(
+                        key: ValueKey('vu_ballistics_$b'),
+                        label: b,
+                        active: _prefs.vuBallistics == b,
+                        onTap: () =>
+                            _prefs.update(() => _prefs.vuBallistics = b),
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 4),
                 _sliderRow(
                   label: 'Cal',
@@ -1137,10 +1153,9 @@ class _VisualizerSettingsDrawerState extends State<VisualizerSettingsDrawer> {
               final active = _prefs.spectrumFftSize == sz;
               final isHiResRec = isHiRes && sz == 32768;
               final binHz = sr / sz;
-              final winMs = (sz * 1000.0) / sr;
               final tip = isHiResRec
-                  ? 'FFT $lbl ($sz pts) · ${binHz.toStringAsFixed(1)} Hz/bin · ${winMs.toStringAsFixed(1)} ms window\nRecommended for Hi-Res (>= 192 kHz): matches 8K bass clarity at 48 kHz.'
-                  : 'FFT $lbl ($sz pts) · ${binHz.toStringAsFixed(1)} Hz/bin · ${winMs.toStringAsFixed(1)} ms window';
+                  ? 'Hybrid Multi-Res FFT $lbl ($sz pts sub-bass · ${binHz.toStringAsFixed(1)} Hz/bin · ~10 ms vocals / ~20 ms kick at 60 Hz)\nRecommended for Hi-Res (>= 192 kHz).'
+                  : 'Hybrid Multi-Res FFT $lbl ($sz pts sub-bass · ${binHz.toStringAsFixed(1)} Hz/bin · ~10 ms vocals / ~20 ms kick at 60 Hz)';
               return StudioPressable(
                 key: ValueKey('fft_res_$lbl'),
                 onPressed: () => _setFftSize(context, sz),

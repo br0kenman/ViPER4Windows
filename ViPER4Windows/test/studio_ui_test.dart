@@ -174,17 +174,17 @@ void main() {
     }
 
     test(
-      'ViperTheme catalog has 4 DAW/VST Studio Console themes + 4 Pure OLED themes with legacy migration',
+      'ViperTheme catalog has 16 curated themes (Console, Pure OLED, Pastel Studio & Mastering Lab) with legacy migration',
       () {
-        expect(ViperTheme.themes.length, equals(8));
+        expect(ViperTheme.themes.length, equals(16));
         expect(ViperTheme.themes.first.id, equals('studioConsole'));
 
         final studio = ViperTheme.themes
             .where((t) => t.isStudio)
             .toList();
         final oled = ViperTheme.themes.where((t) => t.isOled).toList();
-        expect(studio.length, equals(4));
-        expect(oled.length, equals(4));
+        expect(studio.length, equals(11));
+        expect(oled.length, equals(5));
 
         for (final id in const [
           'studioConsole',
@@ -1161,7 +1161,7 @@ void main() {
 
   group('Task 7 — Studio Rack Pages & All-14-Route 800x600 Hardening', () {
     testWidgets(
-      'OutputPage groups Pro-Audio Console (4) + Pure OLED (4) themes and shows dynamic bg hex',
+      'OutputPage groups all 4 theme families (16 themes) and shows dynamic bg hex',
       (tester) async {
         ThemeController.instance.resetForTest(
           settings: ThemeAwareSettingsService.inMemory(),
@@ -1178,13 +1178,15 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.byType(StudioPageHeader), findsOneWidget);
         await tester.scrollUntilVisible(
-          find.textContaining('PURE OLED'),
+          find.textContaining('MASTERING & RACK LAB'),
           300.0,
           scrollable: find.byType(Scrollable).first,
         );
         await tester.pump();
         expect(find.textContaining('PRO-AUDIO CONSOLE (4)'), findsOneWidget);
-        expect(find.textContaining('PURE OLED (4)'), findsOneWidget);
+        expect(find.textContaining('PURE OLED BLACK (5)'), findsOneWidget);
+        expect(find.textContaining('PASTEL STUDIO (4)'), findsOneWidget);
+        expect(find.textContaining('MASTERING & RACK LAB (3)'), findsOneWidget);
         expect(find.textContaining('#16171B'), findsWidgets);
         expect(find.textContaining('/ #000000'), findsNothing);
       },

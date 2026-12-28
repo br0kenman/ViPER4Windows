@@ -45,22 +45,23 @@ class _MiniAnalyzerState extends State<MiniAnalyzer> {
     (_) => Float32List(_specBins),
   );
   int _specHead = 0;
-  int _specDecim = 0;
+  double _specAccumSec = 0.0;
 
   // Bounded circular mini-waveform ring
   final Float32List _waveL = Float32List(_waveCols);
   final Float32List _waveR = Float32List(_waveCols);
   int _waveHead = 0;
 
-  // Flicker-free instant-attack / 95 dB/sec release stereo spectrum bands
+  // Flicker-free instant-attack / 130 dB/sec release stereo spectrum bands
   final Float32List _smoothSpec = Float32List(128);
+  final Stopwatch _clock = Stopwatch()..start();
   int _lastIngestMs = 0;
 
-  // Fast aggressive VU peak-hold trackers
+  // Time-based (dt) aggressive VU peak-hold trackers (consistent at 60/120/180 Hz)
   double _holdL = 0.0;
   double _holdR = 0.0;
-  int _holdTicksL = 0;
-  int _holdTicksR = 0;
+  double _holdRemainSecL = 0.0;
+  double _holdRemainSecR = 0.0;
 
   SharedStats? _lastIngested;
   bool _lastActive = false;
@@ -91,8 +92,9 @@ class _MiniAnalyzerState extends State<MiniAnalyzer> {
     if (!active) {
       _holdL = 0.0;
       _holdR = 0.0;
-      _holdTicksL = 0;
-      _holdTicksR = 0;
+      _holdRemainSecL = 0.0;
+      _holdRemainSecR = 0.0;
+      _specAccumSec = 0.0;
       _waveL.fillRange(0, _waveCols, 0.0);
       _waveR.fillRange(0, _waveCols, 0.0);
       _smoothSpec.fillRange(0, 128, 0.0);
@@ -103,26 +105,33 @@ class _MiniAnalyzerState extends State<MiniAnalyzer> {
     }
     if (StudioMeterNativeService.instance.metersPaused) return;
 
+    final nowMs = _clock.elapsedMilliseconds;
+    final dt = _lastIngestMs == 0
+        ? 0.016
+        : ((nowMs - _lastIngestMs) / 1000.0).clamp(0.004, 0.10);
+    _lastIngestMs = nowMs;
+
     final pkL = _safePos(stats.outputPeakL);
     final pkR = _safePos(stats.outputPeakR);
+    final double holdFall = math.pow(10.0, -(20.0 * dt) / 20.0).toDouble();
 
     if (pkL >= _holdL) {
       _holdL = pkL;
-      _holdTicksL = 36;
-    } else if (_holdTicksL > 0) {
-      _holdTicksL--;
+      _holdRemainSecL = 0.55;
+    } else if (_holdRemainSecL > 0.0) {
+      _holdRemainSecL = math.max(0.0, _holdRemainSecL - dt);
     } else {
-      _holdL *= 0.90;
+      _holdL *= holdFall;
       if (_holdL < 1e-4) _holdL = 0.0;
     }
 
     if (pkR >= _holdR) {
       _holdR = pkR;
-      _holdTicksR = 36;
-    } else if (_holdTicksR > 0) {
-      _holdTicksR--;
+      _holdRemainSecR = 0.55;
+    } else if (_holdRemainSecR > 0.0) {
+      _holdRemainSecR = math.max(0.0, _holdRemainSecR - dt);
     } else {
-      _holdR *= 0.90;
+      _holdR *= holdFall;
       if (_holdR < 1e-4) _holdR = 0.0;
     }
 
@@ -131,12 +140,7 @@ class _MiniAnalyzerState extends State<MiniAnalyzer> {
     _waveR[_waveHead] = pkR.clamp(0.0, 1.0);
     _waveHead = (_waveHead + 1) % _waveCols;
 
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final dt = _lastIngestMs == 0
-        ? 0.016
-        : ((nowMs - _lastIngestMs) / 1000.0).clamp(0.008, 0.10);
-    _lastIngestMs = nowMs;
-    final relFactor = math.pow(10.0, -(95.0 * dt) / 20.0).toDouble();
+    final relFactor = math.pow(10.0, -(130.0 * dt) / 20.0).toDouble();
 
     // Update flicker-free instant-attack / dB-release spectrum buffer
     final bandsL = stats.visualizerBandsL;
@@ -156,10 +160,10 @@ class _MiniAnalyzerState extends State<MiniAnalyzer> {
       if (_smoothSpec[i] < 1e-5) _smoothSpec[i] = 0.0;
     }
 
-    // Mini spectrogram ring (decimate 2:1 at 60fps -> smooth 30Hz scroll)
-    _specDecim++;
-    if (_specDecim >= 2) {
-      _specDecim = 0;
+    // Time-paced spectrogram ring (~30 Hz column scroll regardless of monitor Hz)
+    _specAccumSec += dt;
+    if (_specAccumSec >= 0.032) {
+      _specAccumSec = _specAccumSec % 0.032;
       final col = _specRing[_specHead];
       if (hasBands) {
         for (int b = 0; b < _specBins; b++) {
@@ -610,21 +614,32 @@ class _MiniPanePainter extends CustomPainter {
         }
       } else {
         if (pkN > 0.005) {
-          final grad = const LinearGradient(
-            colors: [
-              Color(0xFF16A34A),
-              Color(0xFF22C55E),
-              Color(0xFFFACC15),
-              Color(0xFFEF4444),
-            ],
-            stops: [0.0, 0.70, 0.88, 1.0],
-          ).createShader(Rect.fromLTWH(padX, y, barW, barH));
+          final Paint fillPaint;
+          if (AppColors.noGradients) {
+            final Color flatCol = pkN >= 0.90
+                ? const Color(0xFFEF4444)
+                : (pkN >= 0.72
+                    ? const Color(0xFFFACC15)
+                    : AppColors.accent);
+            fillPaint = Paint()..color = flatCol;
+          } else {
+            final grad = const LinearGradient(
+              colors: [
+                Color(0xFF16A34A),
+                Color(0xFF22C55E),
+                Color(0xFFFACC15),
+                Color(0xFFEF4444),
+              ],
+              stops: [0.0, 0.70, 0.88, 1.0],
+            ).createShader(Rect.fromLTWH(padX, y, barW, barH));
+            fillPaint = Paint()..shader = grad;
+          }
           canvas.drawRRect(
             RRect.fromRectAndRadius(
               Rect.fromLTWH(padX, y, barW * pkN, barH),
               const Radius.circular(1.5),
             ),
-            Paint()..shader = grad,
+            fillPaint,
           );
         }
         if (style == 'Peak + RMS' && rmsN > 0.005) {

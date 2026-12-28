@@ -264,11 +264,14 @@ class _StudioHeaderState extends State<StudioHeader> {
           height: barHeight,
           padding: const EdgeInsets.symmetric(horizontal: 8),
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [AppColors.surfaceElevated, AppColors.panelBackground],
-            ),
+            color: AppColors.noGradients ? AppColors.panelBackground : null,
+            gradient: AppColors.noGradients
+                ? null
+                : LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [AppColors.surfaceElevated, AppColors.panelBackground],
+                  ),
             border: Border(bottom: BorderSide(color: AppColors.hairline)),
           ),
           child: Row(
@@ -822,7 +825,7 @@ class _StudioHeaderState extends State<StudioHeader> {
         children: [
           _segChip(
             key: const ValueKey('header_fx_hp'),
-            label: isCompact ? 'HP' : l.headphone,
+            label: l.headphone,
             active: state.fxType == 0,
             activeColor: AppColors.accent,
             tooltip: '${l.headphone} DSP Profile',
@@ -831,7 +834,7 @@ class _StudioHeaderState extends State<StudioHeader> {
           const SizedBox(width: 2),
           _segChip(
             key: const ValueKey('header_fx_spk'),
-            label: isCompact ? 'SPK' : l.speaker,
+            label: l.speaker,
             active: state.fxType == 1,
             activeColor: AppColors.accent,
             tooltip: '${l.speaker} DSP Profile',

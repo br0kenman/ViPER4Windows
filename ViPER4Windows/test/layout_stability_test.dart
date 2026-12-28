@@ -932,7 +932,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 120));
         expect(tester.takeException(), isNull);
 
-        // 3. OutputPage (incl. Global Hotkeys toggle) @ 800x600 @ 150% DPI
+        // 3. OutputPage (incl. True-Peak Limiter toggle & 16-theme suite) @ 800x600 @ 150% DPI
         await _pumpIsolated(
           tester,
           const OutputPage(),
@@ -941,19 +941,19 @@ void main() {
         );
         expect(tester.takeException(), isNull);
         await tester.scrollUntilVisible(
-          find.text('Enable System-Wide Hotkeys'),
+          find.text('4× Oversampled True-Peak ISP Limiter'),
           240.0,
           scrollable: find.byType(Scrollable).first,
         );
         await tester.pump();
-        final hotkeysToggle = find.byType(ToggleSwitch).last;
-        final hkVisibleBefore = tester.getRect(hotkeysToggle);
-        await tester.tap(hotkeysToggle);
+        final tpToggle = find.byType(ToggleSwitch).first;
+        final tpVisibleBefore = tester.getRect(tpToggle);
+        await tester.tap(tpToggle);
         await tester.pump(const Duration(milliseconds: 160));
         _expectSameRect(
-          hkVisibleBefore,
-          tester.getRect(hotkeysToggle),
-          'OutputPage Global Hotkeys ToggleSwitch @ 150% DPI',
+          tpVisibleBefore,
+          tester.getRect(tpToggle),
+          'OutputPage True-Peak ToggleSwitch @ 150% DPI',
         );
 
         final hkErr = tester.takeException();

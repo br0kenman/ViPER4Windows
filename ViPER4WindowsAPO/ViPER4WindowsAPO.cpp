@@ -99,10 +99,10 @@ void ApoDspLogSink(const char *level, const char *msg) {
 } // namespace
 
 #ifndef VERSION_NAME
-#define VERSION_NAME "2.1.3"
+#define VERSION_NAME "2.1.4"
 #endif
 #ifndef VERSION_CODE
-#define VERSION_CODE 261228
+#define VERSION_CODE 261229
 #endif
 
 #define VIPER_STRINGIFY2(x) #x
@@ -745,11 +745,14 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
                 // (after mChildRT->APOProcess, restored cleanly before return).
                 ScopedFtzDazGuard mxcsrGuard;
 
+                // Hold mEngineLock across BOTH chunked DSP processing and the deferred
+                // UpdateStreamTelemetry seqlock commit so ParamWatchThread/Reset cannot
+                // mutate engine metering buffers concurrently with WriteProcessStatsFieldsLocked.
+                std::unique_lock<std::mutex> engineGuard(mEngineLock, std::defer_lock);
                 if (mEngine && frameCount > 0 && masterOn) {
                     // Never block the RT thread on mEngineLock: if busy, skip
                     // DSP for this block (pOutput already carries dry signal).
-                    std::unique_lock<std::mutex> engineGuard(mEngineLock, std::try_to_lock);
-                    if (!engineGuard.owns_lock()) {
+                    if (!engineGuard.try_lock()) {
                         mEngine->RecordRtLockSkip();
                     } else if (mProcessBuffer.size() >= 2u) {
                         // Process in preallocated chunks so APOProcess NEVER
@@ -767,7 +770,7 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
                                 SimdDouble::ConvertFloatToDouble(
                                     mProcessBuffer.data(), chunkOut, totalSamples
                                 );
-                                mEngine->process(mProcessBuffer, chunk);
+                                mEngine->process(mProcessBuffer, chunk, true);
                                 SimdDouble::ConvertDoubleToFloat(
                                     chunkOut, mProcessBuffer.data(), totalSamples
                                 );
@@ -777,7 +780,7 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
                                     mProcessBuffer[i * 2u] = s;
                                     mProcessBuffer[i * 2u + 1u] = s;
                                 }
-                                mEngine->process(mProcessBuffer, chunk);
+                                mEngine->process(mProcessBuffer, chunk, true);
                                 for (size_t i = 0; i < static_cast<size_t>(chunk); i++) {
                                     chunkOut[i] = static_cast<float>(mProcessBuffer[i * 2u]);
                                 }
@@ -789,7 +792,7 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
                                     mProcessBuffer[i * 2u + 1u] =
                                         static_cast<double>(chunkOut[i * chStride + 1u]);
                                 }
-                                mEngine->process(mProcessBuffer, chunk);
+                                mEngine->process(mProcessBuffer, chunk, true);
                                 for (size_t i = 0; i < static_cast<size_t>(chunk); i++) {
                                     chunkOut[i * chStride] =
                                         static_cast<float>(mProcessBuffer[i * 2u]);
@@ -804,9 +807,12 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
 
                 // Update live stream & 64-bit SIMD pipeline telemetry on EVERY packet
                 // (active playback, Master-OFF passthrough, or BUFFER_SILENT).
+                // When masterOn is true, inspect actual post-DSP pOutput so Signal
+                // Generator and decaying Convolver/Reverb tails remain ACTIVE even when
+                // WASAPI tagged the dry input BUFFER_SILENT.
                 if (mEngine) {
                     const bool isSilentBuf =
-                        (ppInputConnections[0]->u32BufferFlags == BUFFER_SILENT);
+                        (ppInputConnections[0]->u32BufferFlags == BUFFER_SILENT) && !masterOn;
                     const bool inPlaceBuf = (pInput == pOutput);
                     constexpr uint32_t kApoFlags = static_cast<uint32_t>(
                         APO_FLAG_SAMPLESPERFRAME_MUST_MATCH | APO_FLAG_FRAMESPERSECOND_MUST_MATCH
@@ -821,7 +827,8 @@ STDMETHODIMP_(void) CViPER4WindowsMFX::APOProcess(
                         isSilentBuf,
                         inPlaceBuf,
                         masterOn,
-                        kApoFlags
+                        kApoFlags,
+                        engineGuard.owns_lock()
                     );
                 }
             }

@@ -16,6 +16,7 @@
 #include "ViPERDSP/viper/effects/LiveprogWrapper.h"
 #include "ViPERDSP/viper/effects/ParametricEQ.h"
 #include "ViPERDSP/viper/effects/ViPERDDC.h"
+#include "ViPERDSP/viper/effects/Visualizer.h"
 #include "ViPERDSP/viper/utils/DoubleFft.h"
 #include "ViPERDSP/viper/utils/MultiBiquad.h"
 #include "ViPERDSP/viper/utils/PConvDouble.h"
@@ -438,6 +439,185 @@ void TestViper64BitPrecisionAndRtZeroAlloc() {
     }
 }
 
+void TestVisualizerHybridMultiResAndRtZeroAlloc() {
+    auto visL = std::make_unique<Visualizer>();
+    auto visR = std::make_unique<Visualizer>();
+    visL->setFftSize(65536);
+    visR->setFftSize(65536);
+
+    constexpr int kSr = 48000;
+    constexpr int kBlock = 480; // 10 ms WASAPI block
+    std::vector<float> stereo(kBlock * 2, 0.0f);
+
+    // 1. Steady >= 55 Hz hop update rate even when 64K FFT is selected at 48 kHz
+    int updates = 0;
+    for (int blk = 0; blk < 100; ++blk) {
+        const bool uL = visL->process(stereo.data(), kBlock, 2, 0, kSr);
+        visR->process(stereo.data(), kBlock, 2, 1, kSr);
+        if (uL) ++updates;
+    }
+    std::printf("[INFO] Visualizer 64K@48kHz updates/sec = %d\n", updates);
+    Check(updates >= 55, "Visualizer 64K@48kHz must refresh >= 55 Hz (no 11.7 Hz stall)");
+
+    auto freqToBand = [](float hz, int sr) -> int {
+        const float fMin = 20.0f;
+        const float fMax = std::min(20000.0f, sr * 0.5f);
+        const float norm = std::log(hz / fMin) / std::log(fMax / fMin);
+        return std::clamp(static_cast<int>(std::floor(norm * Visualizer::NUM_BANDS)), 0, Visualizer::NUM_BANDS - 1);
+    };
+
+    float bands[Visualizer::NUM_BANDS] = {};
+    float peaks[Visualizer::NUM_BANDS] = {};
+
+    // 2. Fast EDM 60 Hz kick burst detection (< 35 ms) under 64K @ 48 kHz
+    visL->reset();
+    for (int blk = 0; blk < 20; ++blk) {
+        std::fill(stereo.begin(), stereo.end(), 0.0f);
+        visL->process(stereo.data(), kBlock, 2, 0, kSr);
+    }
+    int sampleCursor = 0;
+    for (int blk = 0; blk < 4; ++blk) { // 40 ms burst (check after 35ms / 3.5 blocks)
+        const int n = (blk == 3) ? 240 : kBlock; // total = 1680 samples = 35.0 ms
+        for (int i = 0; i < n; ++i, ++sampleCursor) {
+            const float s = std::sin(2.0f * 3.14159265358979323846f * 60.0f * sampleCursor / kSr);
+            stereo[i * 2] = s;
+            stereo[i * 2 + 1] = s;
+        }
+        visL->process(stereo.data(), n, 2, 0, kSr);
+    }
+    visL->getBandsAndPeaks(bands, peaks);
+    const int b60 = freqToBand(60.0f, kSr);
+    float peak60 = 0.0f;
+    for (int i = std::max(0, b60 - 2); i <= std::min(127, b60 + 2); ++i) peak60 = std::max(peak60, bands[i]);
+    std::printf("[INFO] 64K@48kHz 35ms 60Hz kick amplitude = %.4f\n", peak60);
+    Check(peak60 >= 0.20f, "64K@48kHz must detect 60 Hz EDM kick within 35 ms (>= -14 dBFS)");
+
+    // 3. Fast EDM 2 kHz vocal/lead burst detection (< 25 ms) under 64K @ 48 kHz
+    visL->reset();
+    for (int blk = 0; blk < 20; ++blk) {
+        std::fill(stereo.begin(), stereo.end(), 0.0f);
+        visL->process(stereo.data(), kBlock, 2, 0, kSr);
+    }
+    sampleCursor = 0;
+    for (int blk = 0; blk < 3; ++blk) {
+        const int n = (blk == 2) ? 240 : kBlock; // 1200 samples = 25.0 ms
+        for (int i = 0; i < n; ++i, ++sampleCursor) {
+            const float s = std::sin(2.0f * 3.14159265358979323846f * 2000.0f * sampleCursor / kSr);
+            stereo[i * 2] = s;
+            stereo[i * 2 + 1] = s;
+        }
+        visL->process(stereo.data(), n, 2, 0, kSr);
+    }
+    visL->getBandsAndPeaks(bands, peaks);
+    const int b2k = freqToBand(2000.0f, kSr);
+    float peak2k = 0.0f;
+    for (int i = std::max(0, b2k - 2); i <= std::min(127, b2k + 2); ++i) peak2k = std::max(peak2k, bands[i]);
+    std::printf("[INFO] 64K@48kHz 25ms 2kHz vocal amplitude = %.4f\n", peak2k);
+    Check(peak2k >= 0.35f, "64K@48kHz must detect 2 kHz vocal transient within 25 ms (>= -9 dBFS)");
+
+    // 4. 0 dBFS calibration across all 3 frequency tiers (35 Hz, 100 Hz, 1 kHz, 10 kHz)
+    for (float testHz : {35.0f, 100.0f, 1000.0f, 10000.0f}) {
+        visL->reset();
+        sampleCursor = 0;
+        for (int blk = 0; blk < 160; ++blk) { // 1.6 s steady tone
+            for (int i = 0; i < kBlock; ++i, ++sampleCursor) {
+                const float s = std::sin(2.0f * 3.14159265358979323846f * testHz * sampleCursor / kSr);
+                stereo[i * 2] = s;
+                stereo[i * 2 + 1] = s;
+            }
+            visL->process(stereo.data(), kBlock, 2, 0, kSr);
+        }
+        visL->getBandsAndPeaks(bands, peaks);
+        const int bi = freqToBand(testHz, kSr);
+        float pk = 0.0f;
+        for (int i = std::max(0, bi - 2); i <= std::min(127, bi + 2); ++i) pk = std::max(pk, bands[i]);
+        std::printf("[INFO] 64K@48kHz steady 0dBFS %.0f Hz -> %.4f\n", testHz, pk);
+        Check(pk >= 0.85f && pk <= 1.15f, "Hybrid Multi-Res FFT 0 dBFS sine calibration within +/-1.4 dB");
+    }
+
+    // 5. Phase-coherent Mid/Side separation on mono 30 Hz sub & out-of-phase 1 kHz + ZERO RT heap allocs
+    visL->reset();
+    visR->reset();
+    float midBands[Visualizer::NUM_BANDS] = {};
+    float sideBands[Visualizer::NUM_BANDS] = {};
+    sampleCursor = 0;
+    for (int blk = 0; blk < 160; ++blk) {
+        for (int i = 0; i < kBlock; ++i, ++sampleCursor) {
+            const float s = std::sin(2.0f * 3.14159265358979323846f * 30.0f * sampleCursor / kSr);
+            stereo[i * 2] = s;
+            stereo[i * 2 + 1] = s;
+        }
+        const bool uL = visL->process(stereo.data(), kBlock, 2, 0, kSr);
+        const bool uR = visR->process(stereo.data(), kBlock, 2, 1, kSr);
+        if (uL || uR) {
+            Visualizer::computeMidSideBands(*visL, *visR, midBands, sideBands, kSr);
+        }
+    }
+    const int b30 = freqToBand(30.0f, kSr);
+    float m30 = 0.0f, s30 = 0.0f;
+    for (int i = std::max(0, b30 - 2); i <= std::min(127, b30 + 2); ++i) {
+        m30 = std::max(m30, midBands[i]);
+        s30 = std::max(s30, sideBands[i]);
+    }
+    std::printf("[INFO] 64K@48kHz mono 30Hz Mid=%.4f Side=%.6f\n", m30, s30);
+    Check(m30 >= 0.80f && s30 < 0.01f, "Hybrid Multi-Res Mid/Side preserves exact 30 Hz mono phase coherence");
+
+    // Zero RT heap allocations during active Visualizer + M/S processing
+    g_allocCount.store(0, std::memory_order_relaxed);
+    g_trackAllocs.store(true, std::memory_order_release);
+    for (int blk = 0; blk < 20; ++blk) {
+        const bool uL = visL->process(stereo.data(), kBlock, 2, 0, kSr);
+        const bool uR = visR->process(stereo.data(), kBlock, 2, 1, kSr);
+        if (uL || uR) {
+            Visualizer::computeMidSideBands(*visL, *visR, midBands, sideBands, kSr);
+        }
+    }
+    g_trackAllocs.store(false, std::memory_order_release);
+    const uint64_t vizAllocs = g_allocCount.load(std::memory_order_relaxed);
+    std::printf("[INFO] Visualizer 64K + M/S RT allocations across 20 blocks = %llu\n",
+                static_cast<unsigned long long>(vizAllocs));
+    Check(vizAllocs == 0, "Active Visualizer + computeMidSideBands must execute with ZERO RT heap allocations");
+
+    // 6. Deep-buffer multi-hop (3200 frames = 4 hops/call @ 48kHz, 64K) must NOT starve Long-tier M/S!
+    visL->reset();
+    visR->reset();
+    std::vector<float> deepStereo(3200 * 2, 0.0f);
+    sampleCursor = 0;
+    for (int blk = 0; blk < 28; ++blk) { // 1.87 s of 30 Hz mono in 3200-frame deep buffers
+        for (int i = 0; i < 3200; ++i, ++sampleCursor) {
+            const float s = std::sin(2.0f * 3.14159265358979323846f * 30.0f * sampleCursor / kSr);
+            deepStereo[i * 2] = s;
+            deepStereo[i * 2 + 1] = s;
+        }
+        const bool uL = visL->process(deepStereo.data(), 3200, 2, 0, kSr);
+        const bool uR = visR->process(deepStereo.data(), 3200, 2, 1, kSr);
+        if (uL || uR) {
+            Visualizer::computeMidSideBands(*visL, *visR, midBands, sideBands, kSr);
+        }
+    }
+    float deepM30 = 0.0f, deepS30 = 0.0f;
+    for (int i = std::max(0, b30 - 2); i <= std::min(127, b30 + 2); ++i) {
+        deepM30 = std::max(deepM30, midBands[i]);
+        deepS30 = std::max(deepS30, sideBands[i]);
+    }
+    std::printf("[INFO] Deep-buffer 3200f 64K@48kHz mono 30Hz Mid=%.4f Side=%.6f\n", deepM30, deepS30);
+    Check(deepM30 >= 0.80f && deepS30 < 0.01f, "Deep-buffer multi-hop M/S must never starve Long-tier sub-bass");
+
+    // 7. 768 kHz tier cap & NaN/Inf resilience inside Visualizer::process
+    int f768 = 0, m768 = 0, l768 = 0;
+    Visualizer::resolveTierSizes(65536, 768000, f768, m768, l768);
+    Check(f768 <= 16384 && m768 <= 32768 && l768 == 65536,
+          "768 kHz must cap midSize <= 32768 so 64K remains interleaved");
+    std::vector<float> nanBlock(1024 * 2, std::numeric_limits<float>::quiet_NaN());
+    visL->process(nanBlock.data(), 1024, 2, 0, kSr);
+    visL->getBandsAndPeaks(bands, peaks);
+    bool allFinite = true;
+    for (int i = 0; i < Visualizer::NUM_BANDS; ++i) {
+        if (!std::isfinite(bands[i]) || !std::isfinite(peaks[i])) allFinite = false;
+    }
+    Check(allFinite, "Visualizer must sanitize NaN/Inf inputs without poisoning bands");
+}
+
 } // namespace
 
 int main() {
@@ -446,6 +626,7 @@ int main() {
     TestDoubleFftAndPConv();
     TestLiveprogSandboxAndHardening();
     TestViper64BitPrecisionAndRtZeroAlloc();
+    TestVisualizerHybridMultiResAndRtZeroAlloc();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d errors\n", g_failures);

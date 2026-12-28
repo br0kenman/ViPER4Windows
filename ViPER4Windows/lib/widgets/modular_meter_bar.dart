@@ -37,6 +37,7 @@ class _ModularMeterBarState extends State<ModularMeterBar> {
   final VisualizerPrefs _prefs = VisualizerPrefs.instance;
   final StudioMeterNativeService _native = StudioMeterNativeService.instance;
   final MeterIngestController _ingest = MeterIngestController();
+  final RepaintSignal _specTexTick = RepaintSignal();
   late final SpectrogramTextureController _specTex;
   final List<FlyoutController> _paneFlyouts = List.generate(
     7,
@@ -53,7 +54,7 @@ class _ModularMeterBarState extends State<ModularMeterBar> {
     super.initState();
     _specTex = SpectrogramTextureController(
       onImageReady: () {
-        if (mounted) setState(() {});
+        if (mounted) _specTexTick.ping();
       },
     );
     _prefs.addListener(_onPrefsChanged);
@@ -65,6 +66,7 @@ class _ModularMeterBarState extends State<ModularMeterBar> {
     _prefs.removeListener(_onPrefsChanged);
     _native.removeListener(_onNativeChanged);
     _specTex.dispose();
+    _specTexTick.dispose();
     for (final c in _paneFlyouts) {
       c.dispose();
     }
@@ -899,6 +901,7 @@ class _ModularMeterBarState extends State<ModularMeterBar> {
           avgFrameDtSec: _specTex.avgFrameDtSec,
           child: CustomPaint(
             painter: SpectrogramPainter(
+              repaint: _specTexTick,
               history: _ingest.specFallbackHistory,
               maxHistory: MeterIngestController.maxSpecFallbackRows,
               palette: _prefs.vizColorMap,
@@ -913,6 +916,7 @@ class _ModularMeterBarState extends State<ModularMeterBar> {
               showPianoOverlay: _prefs.vizSpectrogramPianoOverlay,
               sampleRate: sampleRate,
               waterfallImage: _specTex.image,
+              getWaterfallImage: () => _specTex.image,
               verticalScrollUp: true,
               compact: true,
               fade: _prefs.vizSpectrogramFade,

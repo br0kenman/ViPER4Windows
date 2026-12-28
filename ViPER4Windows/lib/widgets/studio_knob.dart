@@ -399,6 +399,7 @@ class _StudioKnobState extends State<StudioKnob> {
                             bodyColor: AppColors.knobBody,
                             bezelColor: AppColors.knobBezel,
                             trackColor: AppColors.knobTrack,
+                            flatTheme: AppColors.noGradients,
                           ),
                         ),
                       ),
@@ -486,6 +487,7 @@ class _StudioKnobPainter extends CustomPainter {
   final Color bodyColor;
   final Color bezelColor;
   final Color trackColor;
+  final bool flatTheme;
 
   static const double _startAngle = 135.0 * math.pi / 180.0; // 7:30 o'clock
   static const double _sweepAngle = 270.0 * math.pi / 180.0; // -> 4:30 o'clock
@@ -500,6 +502,7 @@ class _StudioKnobPainter extends CustomPainter {
     required this.bodyColor,
     required this.bezelColor,
     required this.trackColor,
+    required this.flatTheme,
   });
 
   @override
@@ -566,21 +569,29 @@ class _StudioKnobPainter extends CustomPainter {
       capR + 0.8,
       Paint()..color = Colors.black.withValues(alpha: 0.55),
     );
-    final capRect = Rect.fromCircle(center: c, radius: capR);
-    final capGradient = LinearGradient(
-      begin: Alignment.topLeft,
-      end: Alignment.bottomRight,
-      colors: [
-        Color.lerp(bodyColor, Colors.white, hovered || dragging ? 0.22 : 0.14)!,
-        bodyColor,
-        Color.lerp(bodyColor, Colors.black, 0.36)!,
-      ],
-    );
-    canvas.drawCircle(
-      c,
-      capR,
-      Paint()..shader = capGradient.createShader(capRect),
-    );
+    if (flatTheme) {
+      canvas.drawCircle(
+        c,
+        capR,
+        Paint()..color = bodyColor,
+      );
+    } else {
+      final capRect = Rect.fromCircle(center: c, radius: capR);
+      final capGradient = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          Color.lerp(bodyColor, Colors.white, hovered || dragging ? 0.22 : 0.14)!,
+          bodyColor,
+          Color.lerp(bodyColor, Colors.black, 0.36)!,
+        ],
+      );
+      canvas.drawCircle(
+        c,
+        capR,
+        Paint()..shader = capGradient.createShader(capRect),
+      );
+    }
 
     // Inner milled crown highlight ring (hardware tactile cap)
     canvas.drawCircle(
@@ -636,5 +647,6 @@ class _StudioKnobPainter extends CustomPainter {
       old.accent != accent ||
       old.bodyColor != bodyColor ||
       old.bezelColor != bezelColor ||
-      old.trackColor != trackColor;
+      old.trackColor != trackColor ||
+      old.flatTheme != flatTheme;
 }

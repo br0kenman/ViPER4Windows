@@ -922,6 +922,7 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
   final FlyoutController _repositionFlyout = FlyoutController();
   final FlyoutController _footerRepositionFlyout = FlyoutController();
   bool _localDrawerOpen = false;
+  final Stopwatch _clock = Stopwatch()..start();
   SharedStats? _lastStats;
   bool _lastActive = false;
   int _lastTab = -1;
@@ -1051,10 +1052,10 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
     _lastStats = stats;
     _lastActive = active;
     _lastTab = tab;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final nowMs = _clock.elapsedMilliseconds;
     final dt = _lastMs == 0
         ? 0.016
-        : ((nowMs - _lastMs) / 1000.0).clamp(0.008, 0.10);
+        : ((nowMs - _lastMs) / 1000.0).clamp(0.004, 0.10);
     _lastMs = nowMs;
 
     if (!active) {
@@ -1087,7 +1088,7 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
     // 0: Spectrum | 3: Spectrogram | 7: Delta Δ
     if (tab == 0 || tab == 3 || tab == 7) {
       final double sm = prefs.spectrumSmoothing.clamp(0.0, 0.95);
-      final double relDb = tab == 0 ? (60.0 * (1.0 - sm * 0.88)) : 78.0;
+      final double relDb = tab == 0 ? (132.0 * (1.0 - sm * 0.88)) : 120.0;
       final rel = pow(10.0, -(relDb * dt) / 20.0).toDouble();
       final bands = tab == 0
           ? _channelBands(stats, prefs.spectrumChannel)
@@ -1215,38 +1216,56 @@ class _CompactMeterDockShellState extends State<CompactMeterDockShell> {
       }
     }
 
-    // 6: VU
+    // 6: VU (honors prefs.vuBallistics via shared stable VuBallisticsSolver)
     if (tab == 6) {
       final pL = _safePos(stats.outputPeakL);
       final pR = _safePos(stats.outputPeakR);
-      _holdL = pL >= _holdL ? pL : _holdL * pow(0.92, dt * 30.0).toDouble();
-      _holdR = pR >= _holdR ? pR : _holdR * pow(0.92, dt * 30.0).toDouble();
+      final rmsL = _safePos(stats.outputRmsL);
+      final rmsR = _safePos(stats.outputRmsR);
+      final vuL = _safePos(stats.outputVuL);
+      final vuR = _safePos(stats.outputVuR);
+      final holdDecay = pow(10.0, -(20.0 * dt) / 20.0).toDouble();
+      _holdL = pL >= _holdL ? pL : max(pL, _holdL * holdDecay);
+      _holdR = pR >= _holdR ? pR : max(pR, _holdR * holdDecay);
 
-      // Guarded damped-spring ballistics aligned with VisualizerBar (+14 dB + vuCalDb)
-      final targetL = (VizMath.ampToDb(
-                _safePos(stats.outputVuL > 0 ? stats.outputVuL : stats.outputRmsL),
-                floorDb: -36.0,
-              ) +
-              14.0 +
-              prefs.vuCalDb)
-          .clamp(-20.0, 3.0);
-      final targetR = (VizMath.ampToDb(
-                _safePos(stats.outputVuR > 0 ? stats.outputVuR : stats.outputRmsR),
-                floorDb: -36.0,
-              ) +
-              14.0 +
-              prefs.vuCalDb)
-          .clamp(-20.0, 3.0);
-      const wn = 13.5;
-      const zeta = 0.85;
-      final accL = wn * wn * (targetL - _vuNeedleL) - 2.0 * zeta * wn * _vuVelL;
-      final accR = wn * wn * (targetR - _vuNeedleR) - 2.0 * zeta * wn * _vuVelR;
-      _vuVelL = (_vuVelL + accL * dt).clamp(-300.0, 300.0);
-      _vuVelR = (_vuVelR + accR * dt).clamp(-300.0, 300.0);
-      _vuNeedleL = (_vuNeedleL + _vuVelL * dt).clamp(-20.0, 3.0);
-      _vuNeedleR = (_vuNeedleR + _vuVelR * dt).clamp(-20.0, 3.0);
-      if (!_vuNeedleL.isFinite) _vuNeedleL = -20.0;
-      if (!_vuNeedleR.isFinite) _vuNeedleR = -20.0;
+      final dL = VuBallisticsSolver.resolveDrive(
+        ballistics: prefs.vuBallistics,
+        peak: pL,
+        rms: rmsL,
+        vu: vuL,
+      );
+      final dR = VuBallisticsSolver.resolveDrive(
+        ballistics: prefs.vuBallistics,
+        peak: pR,
+        rms: rmsR,
+        vu: vuR,
+      );
+      final targetL =
+          (VizMath.ampToDb(dL.drive, floorDb: -48.0) + 14.0 + prefs.vuCalDb)
+              .clamp(-20.0, 3.0);
+      final targetR =
+          (VizMath.ampToDb(dR.drive, floorDb: -48.0) + 14.0 + prefs.vuCalDb)
+              .clamp(-20.0, 3.0);
+      final resL = VuBallisticsSolver.step(
+        currentDb: _vuNeedleL,
+        currentVel: _vuVelL,
+        targetDb: targetL,
+        omega: dL.omega,
+        zeta: dL.zeta,
+        dt: dt,
+      );
+      final resR = VuBallisticsSolver.step(
+        currentDb: _vuNeedleR,
+        currentVel: _vuVelR,
+        targetDb: targetR,
+        omega: dR.omega,
+        zeta: dR.zeta,
+        dt: dt,
+      );
+      _vuNeedleL = resL.db;
+      _vuVelL = resL.vel;
+      _vuNeedleR = resR.db;
+      _vuVelR = resR.vel;
     }
 
     // 8: Limiter

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:viper4windows/models/device_settings.dart';
 import 'package:viper4windows/models/dynamic_system_preset.dart';
@@ -1273,7 +1274,10 @@ class ViperState extends ChangeNotifier {
   final SharedMemoryService _shm;
   final SettingsService _settings;
   Timer? _statusTimer;
-  Timer? _statsTimer;
+  Timer? _statsPaceTimer;
+  int? _statsFrameCallbackId;
+  int _lastStatsFrameUs = 0;
+  static const int _statsFrameMinIntervalUs = 12500; // VSync-paced: 60 Hz on 60/120/180/240 Hz, 72 Hz on 144 Hz, 75 Hz on 75 Hz
   int _inactiveTicks = 0;
   int _deviceDetectTicks = 0;
   Timer? _saveTimer;
@@ -1344,8 +1348,8 @@ class ViperState extends ChangeNotifier {
   double _signalGenFreqHz = 1000.0;
   double _signalGenLevelDb = -18.0;
   bool _signalGenReplaceAudio = true;
-  // #8 Global Hotkeys & #9 Per-App Auto-Profile Switching (persisted in settings.json)
-  bool _globalHotkeysEnabled = true;
+  // #8 Global Hotkeys (retired in v2.1.4; kept OFF for legacy JSON compatibility)
+  bool _globalHotkeysEnabled = false;
   List<String> _quickPresetSlots = List<String>.filled(4, '');
   bool _autoAppProfilesEnabled = false;
   Map<String, String> _appProfileRules = {}; // exeLower -> presetName
@@ -1402,13 +1406,8 @@ class ViperState extends ChangeNotifier {
       const Duration(milliseconds: 200),
       (_) => _refreshApoStatus(),
     );
-    if (_uiVisible) {
-      _statsTimer = Timer.periodic(
-        const Duration(milliseconds: 16), // ~60fps: crisp real-time VU, Spectrum & Waveform
-        (_) => _refreshStats(),
-      );
-    }
     _refreshApoStatus();
+    _syncStatsScheduler();
   }
 
   /// Headless test constructor: skips real Win32 SHM/BulkData, COM MMDevice,
@@ -1426,7 +1425,7 @@ class ViperState extends ChangeNotifier {
     bool apoConnected = true,
     bool apoProcessing = true,
     int apoSampleRate = 192000,
-    String apoVersion = '2.1.3',
+    String apoVersion = '2.1.4',
   }) : _shm = SharedMemoryService(),
        _settings = settings ?? SettingsService.inMemory(),
        _fileManager = fileManager ?? ProfileFileManager.inMemory(),
@@ -1460,24 +1459,90 @@ class ViperState extends ChangeNotifier {
   bool get isLoadingFileLists => _isLoadingFileLists;
 
   /// Tells ViperState whether any GUI window is visible on screen. When hidden
-  /// to System Tray, minimized, or cold-booted via `--autostart`, the 16 ms
-  /// stats timer is cancelled completely (0 wakeups/s) and APO visualizer
-  /// heartbeats stop so both Flutter and audiodg.exe drop to near-0% idle CPU.
+  /// to System Tray, minimized, or cold-booted via `--autostart`, the VSync
+  /// stats frame callback is cancelled completely (0 wakeups/s) and APO
+  /// visualizer heartbeats stop so both Flutter and audiodg.exe drop to near-0% idle CPU.
   void setUiVisible(bool visible) {
     if (_disposed || _uiVisible == visible) return;
     _uiVisible = visible;
     if (_headlessTestMode) return;
-    if (!visible) {
-      _statsTimer?.cancel();
-      _statsTimer = null;
-    } else {
-      _statsTimer ??= Timer.periodic(
-        const Duration(milliseconds: 16),
-        (_) => _refreshStats(),
-      );
-      if (_apoProcessing) {
-        _refreshStats();
+    _syncStatsScheduler();
+    if (visible && _apoProcessing) {
+      _refreshStats();
+    }
+  }
+
+  /// Idempotent VSync stats scheduler: locks SHM reads to exact DWM VSync
+  /// (eliminating Windows 15.625 ms timer quantization -> 31.25 ms ~32 Hz
+  /// stalls) while pacing at 12.5 ms so 144/180/240 Hz monitors hit exact
+  /// integer divisors (60-75 Hz, zero scroll speedup) and halting with 0
+  /// wakeups when hidden to tray or when APO audio is idle.
+  void _syncStatsScheduler() {
+    if (_disposed || _headlessTestMode) return;
+    final bool shouldRun = _uiVisible && _apoProcessing;
+    if (!shouldRun) {
+      _statsPaceTimer?.cancel();
+      _statsPaceTimer = null;
+      if (_statsFrameCallbackId != null) {
+        try {
+          SchedulerBinding.instance.cancelFrameCallbackWithId(_statsFrameCallbackId!);
+        } catch (_) {}
+        _statsFrameCallbackId = null;
       }
+      if (!_apoProcessing && !_statsIdle) {
+        _statsIdle = true;
+        statsNotifier.value = SharedStats();
+      }
+      return;
+    }
+    if (_statsFrameCallbackId != null || _statsPaceTimer != null) return;
+    _lastStatsFrameUs = 0;
+    _armStatsVsyncFrame();
+  }
+
+  void _armStatsVsyncFrame() {
+    if (_disposed || _headlessTestMode || !_uiVisible || !_apoProcessing) {
+      return;
+    }
+    if (_statsFrameCallbackId != null) return;
+    try {
+      _statsFrameCallbackId = SchedulerBinding.instance.scheduleFrameCallback(
+        _onStatsVsyncFrame,
+      );
+    } catch (_) {
+      _statsFrameCallbackId = null;
+    }
+  }
+
+  void _onStatsVsyncFrame(Duration timestamp) {
+    _statsFrameCallbackId = null;
+    if (_disposed || _headlessTestMode || !_uiVisible || !_apoProcessing) {
+      return;
+    }
+    final int nowUs = timestamp.inMicroseconds;
+    final int elapsedUs = _lastStatsFrameUs == 0 ? _statsFrameMinIntervalUs : (nowUs - _lastStatsFrameUs);
+    if (_lastStatsFrameUs == 0 || elapsedUs >= _statsFrameMinIntervalUs || nowUs < _lastStatsFrameUs) {
+      _lastStatsFrameUs = nowUs;
+      _refreshStats();
+      if (!_disposed && _uiVisible && _apoProcessing) {
+        _armStatsVsyncFrame();
+      }
+      return;
+    }
+    // On high-refresh (144-240 Hz) monitors, avoid pumping empty BeginFrame
+    // ticks when >4 ms remain until the next 12.5 ms stats slot.
+    final int remainingUs = _statsFrameMinIntervalUs - elapsedUs;
+    if (remainingUs > 4000) {
+      _statsPaceTimer?.cancel();
+      _statsPaceTimer = Timer(
+        Duration(microseconds: remainingUs - 2000),
+        () {
+          _statsPaceTimer = null;
+          _armStatsVsyncFrame();
+        },
+      );
+    } else if (!_disposed && _uiVisible && _apoProcessing) {
+      _armStatsVsyncFrame();
     }
   }
   double get peakVolume => _audioMeter.getPeakVolume();
@@ -1561,11 +1626,11 @@ class ViperState extends ChangeNotifier {
   }
 
   void setGlobalHotkeysEnabled(bool enabled) {
-    if (_globalHotkeysEnabled == enabled) return;
-    _globalHotkeysEnabled = enabled;
-    unawaited(StudioAutomationService.instance.setHotkeysEnabled(enabled));
-    notifyListeners();
-    _scheduleSave();
+    // Global Studio Hotkeys were permanently retired in v2.1.4.
+    if (_globalHotkeysEnabled) {
+      _globalHotkeysEnabled = false;
+      notifyListeners();
+    }
   }
 
   void setQuickPresetSlot(int slot, String presetName) {
@@ -1648,38 +1713,6 @@ class ViperState extends ChangeNotifier {
       _loadModeToActive(backup);
       pushParams();
       reloadAllBulkData();
-    }
-  }
-
-  void _handleGlobalHotkey(int id) {
-    switch (id) {
-      case 1:
-        masterEnabled = !masterEnabled;
-        break;
-      case 2:
-        switchAbSlot(abActiveIsB ? 0 : 1);
-        break;
-      case 3:
-        setMonitorMode(_monitorMode == 1 ? 0 : 1);
-        break;
-      case 4:
-        setMonitorMode(_monitorMode == 2 ? 0 : 2);
-        break;
-      case 5:
-        setMonitorMode(_monitorMode == 7 ? 0 : 7);
-        break;
-      case 6:
-      case 7:
-      case 8:
-      case 9:
-        final slot = id - 6;
-        if (slot >= 0 && slot < _quickPresetSlots.length) {
-          final name = _quickPresetSlots[slot];
-          if (name.isNotEmpty) {
-            loadPreset(name);
-          }
-        }
-        break;
     }
   }
 
@@ -1882,8 +1915,8 @@ class ViperState extends ChangeNotifier {
   Future<void> init() async {
     _audioMeter.init();
     _sharedStats.init();
-    StudioAutomationService.instance.init(_handleGlobalHotkey);
-    unawaited(StudioAutomationService.instance.setHotkeysEnabled(_globalHotkeysEnabled));
+    // Global hotkeys retired in v2.1.4: ensure zero background Win32 RegisterHotKey hooks.
+    unawaited(StudioAutomationService.instance.setHotkeysEnabled(false));
     _appSessionTimer?.cancel();
     _appSessionTimer = Timer.periodic(
       const Duration(seconds: 2),
@@ -2651,6 +2684,9 @@ class ViperState extends ChangeNotifier {
         // resamples cleanly to the new stream rate); persistent BulkData v2 slots
         // already survive APO restarts automatically!
         unawaited(_loadConvolverKernel(_active.convolver.kernel));
+      }
+      if (wasProcessing != _apoProcessing) {
+        _syncStatsScheduler();
       }
       notifyListeners();
     }
@@ -3660,7 +3696,7 @@ class ViperState extends ChangeNotifier {
 
       _suppressPush = true;
       _masterEnabled = data['masterEnabled'] as bool? ?? _masterEnabled;
-      _globalHotkeysEnabled = data['globalHotkeysEnabled'] as bool? ?? _globalHotkeysEnabled;
+      _globalHotkeysEnabled = false;
       if (data['quickPresetSlots'] is List && (data['quickPresetSlots'] as List).length == 4) {
         _quickPresetSlots = (data['quickPresetSlots'] as List).map((e) => e.toString()).toList();
       }
@@ -3673,7 +3709,7 @@ class ViperState extends ChangeNotifier {
           (k, v) => MapEntry(k.toString().toLowerCase(), v.toString()),
         );
       }
-      unawaited(StudioAutomationService.instance.setHotkeysEnabled(_globalHotkeysEnabled));
+      unawaited(StudioAutomationService.instance.setHotkeysEnabled(false));
       _fxType = _activeDeviceType;
 
       if (data['headphonePreset'] is Map<String, dynamic>) {
@@ -3815,7 +3851,7 @@ class ViperState extends ChangeNotifier {
       target.loadFromJson(settings);
       _loadModeToActive(target, notify: false);
       _log.info(
-        'Restored endpoint profile for "$_currentDeviceName" (mode=${resolvedFx == 0 ? "HP" : "SPK"}, preset="$resolvedPreset")',
+        'Restored endpoint profile for "$_currentDeviceName" (mode=${resolvedFx == 0 ? "Headphone" : "Speaker"}, preset="$resolvedPreset")',
       );
     } else {
       final fallbackFx = isHeadphone ? 0 : 1;
@@ -4006,7 +4042,14 @@ class ViperState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _statusTimer?.cancel();
-    _statsTimer?.cancel();
+    _statsPaceTimer?.cancel();
+    _statsPaceTimer = null;
+    if (_statsFrameCallbackId != null) {
+      try {
+        SchedulerBinding.instance.cancelFrameCallbackWithId(_statsFrameCallbackId!);
+      } catch (_) {}
+      _statsFrameCallbackId = null;
+    }
     _saveTimer?.cancel();
     _liveprogDebounceTimer?.cancel();
     _presetBulkDebounceTimer?.cancel();

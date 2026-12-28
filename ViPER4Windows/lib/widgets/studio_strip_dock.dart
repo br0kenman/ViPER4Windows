@@ -6,6 +6,8 @@ import 'package:provider/provider.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/services/studio_meter_native_service.dart';
+import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/theme/theme_controller.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
 import 'package:viper4windows/widgets/studio_text_cache.dart';
 import 'package:viper4windows/widgets/visualizer_prefs.dart';
@@ -226,6 +228,8 @@ class _StudioStripMeterDockState extends State<StudioStripMeterDock> {
     }
   }
 
+  final Stopwatch _clock = Stopwatch()..start();
+
   void _ingest(SharedStats stats, bool active) {
     if (identical(stats, _lastStats) && active == _lastActive) return;
     if (active && StudioMeterNativeService.instance.metersPaused) {
@@ -237,10 +241,10 @@ class _StudioStripMeterDockState extends State<StudioStripMeterDock> {
     _lastActive = active;
     _frameSeq++;
 
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final nowMs = _clock.elapsedMilliseconds;
     final dt = _lastMs == 0
         ? 0.016
-        : ((nowMs - _lastMs) / 1000.0).clamp(0.008, 0.12);
+        : ((nowMs - _lastMs) / 1000.0).clamp(0.004, 0.12);
     _lastMs = nowMs;
 
     final bands = active ? stats.visualizerBands : const <double>[];
@@ -368,7 +372,9 @@ class _StudioStripMeterDockState extends State<StudioStripMeterDock> {
         _tonalSmooth.fillRange(0, 4, 0.0);
       } else {
         const ranges = [(0, 46), (46, 85), (85, 111), (111, 128)];
-        final alpha = (1.0 - math.exp(-dt / 0.16)).clamp(0.06, 0.45);
+        // Asymmetric EDM-grade ballistics: crisp 35 ms attack / 110 ms release
+        final atkAlpha = (1.0 - math.exp(-dt / 0.035)).clamp(0.15, 0.85);
+        final relAlpha = (1.0 - math.exp(-dt / 0.110)).clamp(0.06, 0.50);
         for (int b = 0; b < 4; b++) {
           double targetNorm = 0.0;
           if (bands.length >= 128) {
@@ -381,7 +387,8 @@ class _StudioStripMeterDockState extends State<StudioStripMeterDock> {
             final rms = math.sqrt(sumSq / math.max(1, e - s));
             targetNorm = StudioStripMeterDock.tonalBandRmsToNorm(rms, b);
           }
-          _tonalSmooth[b] += (targetNorm - _tonalSmooth[b]) * alpha;
+          final a = targetNorm >= _tonalSmooth[b] ? atkAlpha : relAlpha;
+          _tonalSmooth[b] += (targetNorm - _tonalSmooth[b]) * a;
           if (!_tonalSmooth[b].isFinite || _tonalSmooth[b] < 0.002) {
             _tonalSmooth[b] = 0.0;
           }
@@ -441,7 +448,7 @@ class _StudioStripMeterDockState extends State<StudioStripMeterDock> {
     }
     _smoothPeakDb = rawPeak >= _smoothPeakDb
         ? rawPeak
-        : math.max(rawPeak, _smoothPeakDb - 14.0 * dt);
+        : math.max(rawPeak, _smoothPeakDb - 36.0 * dt);
     if (active && rawRms > -68.5 && _smoothRmsDb <= -68.5) {
       _smoothRmsDb = rawRms;
     } else {
@@ -485,6 +492,7 @@ class _StudioStripMeterDockState extends State<StudioStripMeterDock> {
 
   @override
   Widget build(BuildContext context) {
+    ViperThemeScope.of(context);
     final active = context.select<ViperState, bool>(
       (v) => v.effectiveMasterEnabled && v.apoProcessing,
     );
@@ -668,6 +676,7 @@ class _StudioStripMeterDockState extends State<StudioStripMeterDock> {
               genre: genre,
               compactLabels: compact,
               frameSeq: _frameSeq,
+              flatTheme: AppColors.noGradients,
             ),
             size: Size.infinite,
           ),
@@ -1165,12 +1174,14 @@ class _StripTonalBalancePainter extends CustomPainter {
   final StudioTonalGenre genre;
   final bool compactLabels;
   final int frameSeq;
+  final bool flatTheme;
 
   const _StripTonalBalancePainter({
     required this.bandLevels,
     required this.genre,
     required this.compactLabels,
     required this.frameSeq,
+    required this.flatTheme,
   });
 
   static const _hdrStyle = TextStyle(
@@ -1238,15 +1249,21 @@ class _StripTonalBalancePainter extends CustomPainter {
       final yTop = topPad + (1.0 - hi) * plotH;
       final yBot = topPad + (1.0 - lo) * plotH;
       final bandRect = Rect.fromLTRB(x + 1.5, yTop, x + colW - 1.5, yBot);
-      fillPaint.shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          Colors.white.withValues(alpha: 0.16),
-          Colors.white.withValues(alpha: 0.06),
-          Colors.white.withValues(alpha: 0.14),
-        ],
-      ).createShader(bandRect);
+      if (flatTheme) {
+        fillPaint
+          ..shader = null
+          ..color = Colors.white.withValues(alpha: 0.11);
+      } else {
+        fillPaint.shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.white.withValues(alpha: 0.16),
+            Colors.white.withValues(alpha: 0.06),
+            Colors.white.withValues(alpha: 0.14),
+          ],
+        ).createShader(bandRect);
+      }
       canvas.drawRect(bandRect, fillPaint);
       canvas.drawLine(Offset(bandRect.left, yTop), Offset(bandRect.right, yTop), railPaint);
       canvas.drawLine(Offset(bandRect.left, yBot), Offset(bandRect.right, yBot), railPaint);
@@ -1292,7 +1309,8 @@ class _StripTonalBalancePainter extends CustomPainter {
   bool shouldRepaint(covariant _StripTonalBalancePainter old) =>
       old.frameSeq != frameSeq ||
       old.genre.name != genre.name ||
-      old.compactLabels != compactLabels;
+      old.compactLabels != compactLabels ||
+      old.flatTheme != flatTheme;
 }
 
 class _StripImagerPainter extends CustomPainter {

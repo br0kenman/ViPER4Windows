@@ -9,6 +9,7 @@ import 'package:viper4windows/theme/theme_controller.dart';
 import 'package:viper4windows/utils/db_format.dart';
 import 'package:viper4windows/utils/monitor_mode_labels.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
+import 'package:viper4windows/widgets/meter_ingest_controller.dart';
 import 'package:viper4windows/widgets/number_input_dialog.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
 import 'package:viper4windows/widgets/studio_slider.dart';
@@ -57,6 +58,16 @@ class MasterMeterBridge extends StatefulWidget {
 
 class _MasterMeterBridgeState extends State<MasterMeterBridge> {
   final FlyoutController _monitorFlyout = FlyoutController();
+  final Stopwatch _clock = Stopwatch()..start();
+  final RepaintSignal _meterTick = RepaintSignal();
+  final ValueNotifier<({String lufs, String tp, String gr, bool tpHot, bool grHot})>
+      _readoutNotifier = ValueNotifier((
+    lufs: '-∞',
+    tp: '-∞',
+    gr: '0.0',
+    tpHot: false,
+    grHot: false,
+  ));
 
   double _holdPeakL = 0.0;
   double _holdPeakR = 0.0;
@@ -65,8 +76,15 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
   double _smoothRmsL = 0.0;
   double _smoothRmsR = 0.0;
   double _smoothGrDb = 0.0;
+  bool _clipL = false;
+  bool _clipR = false;
   int _lastTickMs = 0;
+  int _lastReadoutMs = 0;
   SharedStats? _lastStats;
+  ValueNotifier<SharedStats>? _boundStatsNotifier;
+  ViperState? _boundState;
+  bool _tickerEnabled = true;
+  bool _hasBuiltOnce = false;
 
   static const List<(int, String, String)> _allMonitorModes = [
     (0, 'ST', 'Stereo (Normal Output)'),
@@ -83,8 +101,72 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
   ];
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
+    final nextState = context.read<ViperState>();
+    if (!identical(_boundState, nextState)) {
+      _boundState?.removeListener(_onViperStateChanged);
+      _boundState = nextState;
+      _boundState!.addListener(_onViperStateChanged);
+    }
+    _syncStatsSubscription();
+  }
+
+  void _onViperStateChanged() {
+    final st = _boundState;
+    if (!mounted || st == null) return;
+    final active = st.effectiveMasterEnabled && st.apoProcessing;
+    if (active != _lastActive) {
+      _onStatsTick();
+    }
+  }
+
+  void _syncStatsSubscription() {
+    final target = (_tickerEnabled && _boundState != null)
+        ? _boundState!.statsNotifier
+        : null;
+    if (identical(_boundStatsNotifier, target)) return;
+    _boundStatsNotifier?.removeListener(_onStatsTick);
+    _boundStatsNotifier = target;
+    if (target != null) {
+      target.addListener(_onStatsTick);
+      if (_hasBuiltOnce) {
+        // Already mounted (e.g. TickerMode flipped back on during build/didChangeDependencies):
+        // schedule outside build phase so _readoutNotifier never triggers setState during build.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _onStatsTick();
+        });
+      } else {
+        // Initial mount before first build(): populate initial state safely with zero listeners.
+        final st = _boundState;
+        if (st != null) {
+          _ingest(
+            st.statsNotifier.value,
+            st.effectiveMasterEnabled && st.apoProcessing,
+          );
+        }
+      }
+    }
+  }
+
+  void _onStatsTick() {
+    final st = _boundState;
+    if (!mounted || st == null) return;
+    final active = st.effectiveMasterEnabled && st.apoProcessing;
+    _ingest(st.statsNotifier.value, active);
+    _meterTick.ping();
+  }
+
+  @override
   void dispose() {
+    _boundStatsNotifier?.removeListener(_onStatsTick);
+    _boundStatsNotifier = null;
+    _boundState?.removeListener(_onViperStateChanged);
+    _boundState = null;
     _monitorFlyout.dispose();
+    _meterTick.dispose();
+    _readoutNotifier.dispose();
     super.dispose();
   }
 
@@ -111,17 +193,16 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
 
   void _ingest(SharedStats stats, bool active) {
     if (identical(stats, _lastStats) && active == _lastActive) return;
+    final bool wasActive = _lastActive;
     _lastStats = stats;
     _lastActive = active;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final nowMs = _clock.elapsedMilliseconds;
     final dt = _lastTickMs == 0
         ? 0.016
-        : ((nowMs - _lastTickMs) / 1000.0).clamp(0.008, 0.12);
+        : ((nowMs - _lastTickMs) / 1000.0).clamp(0.004, 0.12);
     _lastTickMs = nowMs;
 
     if (!active) {
-      // Snap cleanly to zero when bypassed or APO stops abruptly so IIR
-      // ballistics never freeze LEDs mid-air after _statsIdle halts ticks!
       _smoothPeakL = 0.0;
       _smoothPeakR = 0.0;
       _smoothRmsL = 0.0;
@@ -129,6 +210,16 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
       _holdPeakL = 0.0;
       _holdPeakR = 0.0;
       _smoothGrDb = 0.0;
+      _clipL = false;
+      _clipR = false;
+      _readoutNotifier.value = (
+        lufs: '-∞',
+        tp: '-∞',
+        gr: '0.0',
+        tpHot: false,
+        grHot: false,
+      );
+      _lastReadoutMs = nowMs;
       return;
     }
 
@@ -138,8 +229,9 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
     final rR = _sanitizeAmp(stats.outputRmsR);
     final gr = _sanitizeGr(stats.truePeakGrDb);
 
-    final fastFall = math.pow(10.0, -(42.0 * dt) / 20.0).toDouble();
-    final holdFall = math.pow(10.0, -(10.0 * dt) / 20.0).toDouble();
+    // Snappy EDM-grade peak/hold/GR release (68 dB/s peak, 18 dB/s hold, 34 dB/s GR)
+    final fastFall = math.pow(10.0, -(68.0 * dt) / 20.0).toDouble();
+    final holdFall = math.pow(10.0, -(18.0 * dt) / 20.0).toDouble();
 
     _smoothPeakL = pL >= _smoothPeakL ? pL : math.max(pL, _smoothPeakL * fastFall);
     _smoothPeakR = pR >= _smoothPeakR ? pR : math.max(pR, _smoothPeakR * fastFall);
@@ -147,7 +239,38 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
     _smoothRmsR = rR >= _smoothRmsR ? rR : math.max(rR, _smoothRmsR * fastFall);
     _holdPeakL = pL >= _holdPeakL ? pL : math.max(pL, _holdPeakL * holdFall);
     _holdPeakR = pR >= _holdPeakR ? pR : math.max(pR, _holdPeakR * holdFall);
-    _smoothGrDb = gr >= _smoothGrDb ? gr : math.max(0.0, _smoothGrDb - 24.0 * dt);
+    _smoothGrDb = gr >= _smoothGrDb ? gr : math.max(0.0, _smoothGrDb - 34.0 * dt);
+
+    final tpL = _sanitizeDb(stats.truePeakDbL);
+    final tpR = _sanitizeDb(stats.truePeakDbR);
+    _clipL = _smoothPeakL >= 0.995 || tpL > -0.1;
+    _clipR = _smoothPeakR >= 0.995 || tpR > -0.1;
+
+    // Update numeric readout strip at ~12 Hz (or immediately on idle->active transition)
+    final bool sentinelNow = _readoutNotifier.value.tp == '-∞' && _readoutNotifier.value.lufs == '-∞';
+    if (!wasActive || sentinelNow || (nowMs - _lastReadoutMs) >= 80) {
+      _lastReadoutMs = nowMs;
+      final rawTpMax = math.max(tpL, tpR);
+      final samplePeakDb =
+          VizMath.ampToDb(math.max(_smoothPeakL, _smoothPeakR), floorDb: -96.0);
+      final tpMax = rawTpMax > -95.0 ? rawTpMax : samplePeakDb;
+      final lufs = _sanitizeDb(stats.lufsMomentary, fallback: -70.0);
+      final next = (
+        lufs: lufs <= -69.5 ? '-∞' : lufs.toStringAsFixed(1),
+        tp: formatSignedDb(
+          tpMax,
+          decimals: 1,
+          suffix: '',
+          floorInfinityDb: -69.5,
+        ),
+        gr: _smoothGrDb < 0.05 ? '0.0' : '-${_smoothGrDb.toStringAsFixed(1)}',
+        tpHot: tpMax > -0.3,
+        grHot: _smoothGrDb > 0.1,
+      );
+      if (next != _readoutNotifier.value) {
+        _readoutNotifier.value = next;
+      }
+    }
   }
 
   void _toggleMonitorMode(ViperState state, int mode) {
@@ -175,6 +298,7 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
 
   @override
   Widget build(BuildContext context) {
+    _hasBuiltOnce = true;
     ViperThemeScope.of(context);
     final state = context.watch<ViperState>();
     final tickerActive = TickerMode.valuesOf(context).enabled;
@@ -263,37 +387,13 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
     ViperState state, {
     bool tickerActive = true,
   }) {
-    Widget buildBody(SharedStats stats) {
-      final active = state.effectiveMasterEnabled && state.apoProcessing;
-      _ingest(stats, active);
-
-      final tpL = active ? _sanitizeDb(stats.truePeakDbL) : -96.0;
-      final tpR = active ? _sanitizeDb(stats.truePeakDbR) : -96.0;
-      final rawTpMax = math.max(tpL, tpR);
-      final samplePeakDb = active
-          ? VizMath.ampToDb(math.max(_smoothPeakL, _smoothPeakR), floorDb: -96.0)
-          : -96.0;
-      final tpMax = rawTpMax > -95.0 ? rawTpMax : samplePeakDb;
-      final lufs = active
-          ? _sanitizeDb(stats.lufsMomentary, fallback: -70.0)
-          : -70.0;
-      final gr = _smoothGrDb;
-
-      final tpText = formatSignedDb(
-        tpMax,
-        decimals: 1,
-        suffix: '',
-        floorInfinityDb: -69.5,
-      );
-      final lufsText = lufs <= -69.5 ? '-∞' : lufs.toStringAsFixed(1);
-      final grText = gr < 0.05 ? '0.0' : '-${gr.toStringAsFixed(1)}';
-      final tpHot = tpMax > -0.3;
-
-      return Padding(
+    return RepaintBoundary(
+      child: Padding(
         padding: const EdgeInsets.fromLTRB(7, 6, 7, 6),
         child: Column(
           children: [
             // Calibrated vertical Stereo True-Peak/RMS LED Ladder + GR bar
+            // Driven via repaint: _meterTick -> ZERO widget rebuilds at 60 Hz!
             Expanded(
               child: Container(
                 decoration: BoxDecoration(
@@ -305,73 +405,73 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
                 child: CustomPaint(
                   size: Size.infinite,
                   painter: _VerticalMasterMeterPainter(
-                    peakFracL: MasterMeterBridge.dbToMeterFrac(
-                      VizMath.ampToDb(_smoothPeakL, floorDb: -60.0),
+                    repaint: tickerActive ? _meterTick : null,
+                    readLive: () => (
+                      peakFracL: MasterMeterBridge.dbToMeterFrac(
+                        VizMath.ampToDb(_smoothPeakL, floorDb: -60.0),
+                      ),
+                      peakFracR: MasterMeterBridge.dbToMeterFrac(
+                        VizMath.ampToDb(_smoothPeakR, floorDb: -60.0),
+                      ),
+                      rmsFracL: MasterMeterBridge.dbToMeterFrac(
+                        VizMath.ampToDb(_smoothRmsL, floorDb: -60.0),
+                      ),
+                      rmsFracR: MasterMeterBridge.dbToMeterFrac(
+                        VizMath.ampToDb(_smoothRmsR, floorDb: -60.0),
+                      ),
+                      holdFracL: MasterMeterBridge.dbToMeterFrac(
+                        VizMath.ampToDb(_holdPeakL, floorDb: -60.0),
+                      ),
+                      holdFracR: MasterMeterBridge.dbToMeterFrac(
+                        VizMath.ampToDb(_holdPeakR, floorDb: -60.0),
+                      ),
+                      clipL: _clipL,
+                      clipR: _clipR,
+                      grFrac: (_smoothGrDb / 18.0).clamp(0.0, 1.0),
                     ),
-                    peakFracR: MasterMeterBridge.dbToMeterFrac(
-                      VizMath.ampToDb(_smoothPeakR, floorDb: -60.0),
-                    ),
-                    rmsFracL: MasterMeterBridge.dbToMeterFrac(
-                      VizMath.ampToDb(_smoothRmsL, floorDb: -60.0),
-                    ),
-                    rmsFracR: MasterMeterBridge.dbToMeterFrac(
-                      VizMath.ampToDb(_smoothRmsR, floorDb: -60.0),
-                    ),
-                    holdFracL: MasterMeterBridge.dbToMeterFrac(
-                      VizMath.ampToDb(_holdPeakL, floorDb: -60.0),
-                    ),
-                    holdFracR: MasterMeterBridge.dbToMeterFrac(
-                      VizMath.ampToDb(_holdPeakR, floorDb: -60.0),
-                    ),
-                    clipL: _smoothPeakL >= 0.995 || tpL > -0.1,
-                    clipR: _smoothPeakR >= 0.995 || tpR > -0.1,
-                    grFrac: (gr / 18.0).clamp(0.0, 1.0),
                     tickColor: AppColors.disabledText,
                     wellColor: AppColors.recessedSurface,
+                    flatRedTheme: AppColors.noGradients,
                   ),
                 ),
               ),
             ),
             const SizedBox(height: 5),
-            // Compact tabular telemetry strip
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              decoration: BoxDecoration(
-                color: AppColors.recessedSurface,
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(color: AppColors.hairline, width: 0.8),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _readoutRow('LUFS', lufsText, AppColors.enabledText),
-                  const SizedBox(height: 2),
-                  _readoutRow(
-                    'dBTP',
-                    tpText,
-                    tpHot ? AppColors.danger : AppColors.subtitleText,
-                  ),
-                  const SizedBox(height: 2),
-                  _readoutRow(
-                    'GR',
-                    grText,
-                    gr > 0.1 ? AppColors.warning : AppColors.subtitleText,
-                  ),
-                ],
+            // Compact tabular telemetry strip (~12 Hz string-dedup updates)
+            ValueListenableBuilder<
+              ({String lufs, String tp, String gr, bool tpHot, bool grHot})
+            >(
+              valueListenable: _readoutNotifier,
+              builder: (_, r, _) => Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppColors.recessedSurface,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: AppColors.hairline, width: 0.8),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _readoutRow('LUFS', r.lufs, AppColors.enabledText),
+                    const SizedBox(height: 2),
+                    _readoutRow(
+                      'dBTP',
+                      r.tp,
+                      r.tpHot ? AppColors.danger : AppColors.subtitleText,
+                    ),
+                    const SizedBox(height: 2),
+                    _readoutRow(
+                      'GR',
+                      r.gr,
+                      r.grHot ? AppColors.warning : AppColors.subtitleText,
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
         ),
-      );
-    }
-
-    return RepaintBoundary(
-      child: tickerActive
-          ? ValueListenableBuilder<SharedStats>(
-              valueListenable: state.statsNotifier,
-              builder: (context, stats, _) => buildBody(stats),
-            )
-          : buildBody(state.statsNotifier.value),
+      ),
     );
   }
 
@@ -506,6 +606,8 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
                   (s) => s.out.truePeakLimiter = !s.out.truePeakLimiter,
                 )
               : null,
+          tooltip:
+              'ITU-R BS.1770 4x oversampled Inter-Sample Peak (ISP) detector in SoftwareLimiter: catches analog DAC clipping between digital samples when audio hits the ceiling.',
           semanticLabel: '4x True-Peak ISP Limiter',
           semanticToggled: state.active.out.truePeakLimiter,
           focusBorderRadius: BorderRadius.circular(2.5),
@@ -585,6 +687,7 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
                 value: widget.systemVolume.clamp(0.0, 1.0),
                 min: 0.0,
                 max: 1.0,
+                divisions: 100,
                 height: 16,
                 thumbRadius: 4.8,
                 semanticLabel: 'System Volume',
@@ -841,37 +944,78 @@ class _MasterMeterBridgeState extends State<MasterMeterBridge> {
 }
 
 class _VerticalMasterMeterPainter extends CustomPainter {
-  final double peakFracL;
-  final double peakFracR;
-  final double rmsFracL;
-  final double rmsFracR;
-  final double holdFracL;
-  final double holdFracR;
-  final bool clipL;
-  final bool clipR;
-  final double grFrac;
+  final ({
+    double peakFracL,
+    double peakFracR,
+    double rmsFracL,
+    double rmsFracR,
+    double holdFracL,
+    double holdFracR,
+    bool clipL,
+    bool clipR,
+    double grFrac,
+  }) Function() readLive;
   final Color tickColor;
   final Color wellColor;
+  final bool flatRedTheme;
 
   static const List<int> _dbTicks = [0, -6, -12, -24, -36, -48];
 
-  const _VerticalMasterMeterPainter({
-    required this.peakFracL,
-    required this.peakFracR,
-    required this.rmsFracL,
-    required this.rmsFracR,
-    required this.holdFracL,
-    required this.holdFracR,
-    required this.clipL,
-    required this.clipR,
-    required this.grFrac,
+  // Single-slot cached shaders & LED slit path (rebuilt only on resize/theme change)
+  Size? _cachedSize;
+  bool? _cachedFlat;
+  Shader? _cachedShaderL;
+  Shader? _cachedShaderR;
+  Path? _cachedSlitPath;
+
+  _VerticalMasterMeterPainter({
+    required super.repaint,
+    required this.readLive,
     required this.tickColor,
     required this.wellColor,
+    required this.flatRedTheme,
   });
+
+  void _ensureGeometryCache(Size size, double xL, double xR, double chW, double top, double bot) {
+    if (_cachedSize == size && _cachedFlat == flatRedTheme && _cachedSlitPath != null) {
+      return;
+    }
+    _cachedSize = size;
+    _cachedFlat = flatRedTheme;
+
+    if (!flatRedTheme) {
+      const meterGrad = LinearGradient(
+        begin: Alignment.bottomCenter,
+        end: Alignment.topCenter,
+        colors: [
+          Color(0xFFC25E00),
+          Color(0xFFF5820D),
+          Color(0xFFFFA81C),
+          Color(0xFFEF4444),
+        ],
+        stops: [0.0, 0.58, 0.88, 0.97],
+      );
+      _cachedShaderL = meterGrad.createShader(Rect.fromLTRB(xL, top, xL + chW, bot));
+      _cachedShaderR = meterGrad.createShader(Rect.fromLTRB(xR, top, xR + chW, bot));
+    } else {
+      _cachedShaderL = null;
+      _cachedShaderR = null;
+    }
+
+    final slits = Path();
+    for (double sy = bot - 4.0; sy > top + 2.0; sy -= 4.0) {
+      slits.moveTo(xL, sy);
+      slits.lineTo(xL + chW, sy);
+      slits.moveTo(xR, sy);
+      slits.lineTo(xR + chW, sy);
+    }
+    _cachedSlitPath = slits;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width < 20 || size.height < 24) return;
+    final live = readLive();
 
     const double clipH = 5.0;
     const double footerH = 12.0;
@@ -879,7 +1023,6 @@ class _VerticalMasterMeterPainter extends CustomPainter {
     final double meterBot = math.max(meterTop + 10.0, size.height - footerH);
     final double meterH = meterBot - meterTop;
 
-    // Horizontal layout: [Ruler 22px] [L bar] [gap] [R bar] [gap] [GR bar 6px]
     const double rulerW = 22.0;
     const double grW = 6.0;
     const double gap = 3.0;
@@ -889,7 +1032,8 @@ class _VerticalMasterMeterPainter extends CustomPainter {
     final double xR = xL + chW + gap;
     final double xGr = xR + chW + gap;
 
-    // 1. Calibrated dB ruler ticks using bounded StudioTextCache (zero leak!)
+    _ensureGeometryCache(size, xL, xR, chW, meterTop, meterBot);
+
     final tickStyle = TextStyle(
       fontFamily: 'Consolas',
       fontSize: 7.8,
@@ -915,11 +1059,43 @@ class _VerticalMasterMeterPainter extends CustomPainter {
       }
     }
 
-    // 2. Stereo L & R channels
-    _paintChannel(canvas, xL, chW, meterTop, meterBot, clipH, peakFracL, rmsFracL, holdFracL, clipL);
-    _paintChannel(canvas, xR, chW, meterTop, meterBot, clipH, peakFracR, rmsFracR, holdFracR, clipR);
+    _paintChannel(
+      canvas,
+      xL,
+      chW,
+      meterTop,
+      meterBot,
+      clipH,
+      live.peakFracL,
+      live.rmsFracL,
+      live.holdFracL,
+      live.clipL,
+      _cachedShaderL,
+    );
+    _paintChannel(
+      canvas,
+      xR,
+      chW,
+      meterTop,
+      meterBot,
+      clipH,
+      live.peakFracR,
+      live.rmsFracR,
+      live.holdFracR,
+      live.clipR,
+      _cachedShaderR,
+    );
 
-    // 3. Adjacent Gain Reduction bar (drops downward from 0 dB top)
+    if (_cachedSlitPath != null) {
+      canvas.drawPath(
+        _cachedSlitPath!,
+        Paint()
+          ..color = Colors.black.withValues(alpha: 0.42)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0,
+      );
+    }
+
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromLTRB(xGr, meterTop, xGr + grW, meterBot),
@@ -927,18 +1103,17 @@ class _VerticalMasterMeterPainter extends CustomPainter {
       ),
       Paint()..color = wellColor,
     );
-    if (grFrac > 0.004) {
-      final grH = (grFrac.clamp(0.0, 1.0) * meterH).clamp(1.5, meterH);
+    if (live.grFrac > 0.004) {
+      final grH = (live.grFrac.clamp(0.0, 1.0) * meterH).clamp(1.5, meterH);
       canvas.drawRRect(
         RRect.fromRectAndRadius(
           Rect.fromLTRB(xGr, meterTop, xGr + grW, meterTop + grH),
           const Radius.circular(1.5),
         ),
-        Paint()..color = const Color(0xFFF59E0B),
+        Paint()..color = flatRedTheme ? const Color(0xFFFF1A1A) : const Color(0xFFF59E0B),
       );
     }
 
-    // 4. Channel footer letters (L / R / G)
     final chStyle = TextStyle(
       fontFamily: 'Consolas',
       fontSize: 7.5,
@@ -966,10 +1141,10 @@ class _VerticalMasterMeterPainter extends CustomPainter {
     double rmsFrac,
     double holdFrac,
     bool clip,
+    Shader? shader,
   ) {
     final h = bot - top;
 
-    // Clip LED block at very top
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromLTWH(x, 0.0, w, clipH),
@@ -977,70 +1152,51 @@ class _VerticalMasterMeterPainter extends CustomPainter {
       ),
       Paint()
         ..color = clip
-            ? const Color(0xFFEF4444)
+            ? const Color(0xFFFF0000)
             : Colors.white.withValues(alpha: 0.08),
     );
 
-    // Meter cavity well
     final wellRect = Rect.fromLTRB(x, top, x + w, bot);
     canvas.drawRRect(
       RRect.fromRectAndRadius(wellRect, const Radius.circular(1.5)),
       Paint()..color = wellColor,
     );
 
-    // Warm amber-orange LED bar gradient (orange -> gold -> red clip)
-    const meterGrad = LinearGradient(
-      begin: Alignment.bottomCenter,
-      end: Alignment.topCenter,
-      colors: [
-        Color(0xFFC25E00),
-        Color(0xFFF5820D),
-        Color(0xFFFFA81C),
-        Color(0xFFEF4444),
-      ],
-      stops: [0.0, 0.58, 0.88, 0.97],
-    );
-
-    // Peak envelope bar (soft alpha)
     final pFrac = peakFrac.clamp(0.0, 1.0);
     if (pFrac > 0.004) {
       final py = bot - pFrac * h;
+      final paint = flatRedTheme
+          ? (Paint()..color = const Color(0x99DC1414))
+          : (Paint()
+            ..shader = shader
+            ..colorFilter = const ColorFilter.mode(
+              Color(0xA8FFFFFF),
+              BlendMode.modulate,
+            ));
       canvas.drawRRect(
         RRect.fromRectAndRadius(
           Rect.fromLTRB(x, py, x + w, bot),
           const Radius.circular(1.0),
         ),
-        Paint()
-          ..shader = meterGrad.createShader(wellRect)
-          ..colorFilter = const ColorFilter.mode(
-            Color(0xA8FFFFFF),
-            BlendMode.modulate,
-          ),
+        paint,
       );
     }
 
-    // RMS solid core bar
     final rFrac = rmsFrac.clamp(0.0, 1.0);
     if (rFrac > 0.004) {
       final ry = bot - rFrac * h;
+      final paint = flatRedTheme
+          ? (Paint()..color = const Color(0xFFE50914))
+          : (Paint()..shader = shader);
       canvas.drawRRect(
         RRect.fromRectAndRadius(
           Rect.fromLTRB(x + 1.0, ry, x + w - 1.0, bot),
           const Radius.circular(0.8),
         ),
-        Paint()..shader = meterGrad.createShader(wellRect),
+        paint,
       );
     }
 
-    // Crisp hardware LED segmentation slits
-    final slitPaint = Paint()
-      ..color = Colors.black.withValues(alpha: 0.42)
-      ..strokeWidth = 1.0;
-    for (double sy = bot - 4.0; sy > top + 2.0; sy -= 4.0) {
-      canvas.drawLine(Offset(x, sy), Offset(x + w, sy), slitPaint);
-    }
-
-    // Floating Peak-Hold hairline
     final hFrac = holdFrac.clamp(0.0, 1.0);
     if (hFrac > 0.01) {
       final hy = bot - hFrac * h;
@@ -1048,9 +1204,11 @@ class _VerticalMasterMeterPainter extends CustomPainter {
         Offset(x, hy),
         Offset(x + w, hy),
         Paint()
-          ..color = hFrac > 0.94
-              ? const Color(0xFFEF4444)
-              : const Color(0xFFFFFBEB)
+          ..color = flatRedTheme
+              ? const Color(0xFFFFFFFF)
+              : (hFrac > 0.94
+                    ? const Color(0xFFEF4444)
+                    : const Color(0xFFFFFBEB))
           ..strokeWidth = 1.6,
       );
     }
@@ -1058,15 +1216,7 @@ class _VerticalMasterMeterPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _VerticalMasterMeterPainter old) =>
-      old.peakFracL != peakFracL ||
-      old.peakFracR != peakFracR ||
-      old.rmsFracL != rmsFracL ||
-      old.rmsFracR != rmsFracR ||
-      old.holdFracL != holdFracL ||
-      old.holdFracR != holdFracR ||
-      old.clipL != clipL ||
-      old.clipR != clipR ||
-      old.grFrac != grFrac ||
       old.tickColor != tickColor ||
-      old.wellColor != wellColor;
+      old.wellColor != wellColor ||
+      old.flatRedTheme != flatRedTheme;
 }

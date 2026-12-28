@@ -7,6 +7,12 @@ import 'package:viper4windows/services/shared_stats_service.dart';
 import 'package:viper4windows/widgets/visualizer_painters.dart';
 import 'package:viper4windows/widgets/visualizer_prefs.dart';
 
+/// Zero-allocation [Listenable] trigger for driving [CustomPainter] repaints
+/// from outside a [ChangeNotifier] subclass without triggering protected-member lints.
+class RepaintSignal extends ChangeNotifier {
+  void ping() => notifyListeners();
+}
+
 /// Single-flight GPU-backed 128-bin x 256-row spectrogram texture controller.
 ///
 /// Maintains a preallocated 32 KB normalized intensity buffer (`128 x 256`) and
@@ -396,12 +402,80 @@ class ModularPresetSpec {
       presets[index.clamp(0, presets.length - 1)];
 }
 
+/// Unconditionally stable sub-stepped VU needle spring-damper solver shared
+/// across [ModularMeterBar], [VisualizerBar], and [CompactMeterDockShell].
+/// Sub-steps at <= 6 ms so even aggressive EDM springs never diverge under
+/// 100 ms window-drag stalls or headless test pumps.
+abstract final class VuBallisticsSolver {
+  static ({double omega, double zeta, double drive}) resolveDrive({
+    required String ballistics,
+    required double peak,
+    required double rms,
+    required double vu,
+  }) {
+    if (ballistics == 'Classic VU') {
+      return (
+        omega: 13.5,
+        zeta: 0.86,
+        drive: vu > 0.0 ? vu : rms,
+      );
+    }
+    if (ballistics == 'Fast PPM') {
+      return (
+        omega: 18.0,
+        zeta: 0.82,
+        drive: rms > 0.0 ? rms : peak,
+      );
+    }
+    // Aggressive (snappy EDM transient punch)
+    return (
+      omega: 24.0,
+      zeta: 0.78,
+      drive: peak * 0.78 + rms * 0.22,
+    );
+  }
+
+  static ({double db, double vel}) step({
+    required double currentDb,
+    required double currentVel,
+    required double targetDb,
+    required double omega,
+    required double zeta,
+    required double dt,
+  }) {
+    double pos = currentDb.isFinite ? currentDb.clamp(-20.0, 3.0) : -20.0;
+    double vel = currentVel.isFinite ? currentVel.clamp(-260.0, 260.0) : 0.0;
+    final double tgt = targetDb.isFinite ? targetDb.clamp(-20.0, 3.0) : -20.0;
+    final double totalDt = dt.isFinite ? dt.clamp(0.001, 0.12) : 0.016;
+    const double maxSubDt = 0.006;
+    final int steps = (totalDt / maxSubDt).ceil().clamp(1, 20);
+    final double subDt = totalDt / steps;
+    final double k = omega * omega;
+    final double c = 2.0 * zeta * omega;
+
+    for (int s = 0; s < steps; s++) {
+      final double acc = k * (tgt - pos) - c * vel;
+      vel = (vel + acc * subDt).clamp(-260.0, 260.0);
+      pos += vel * subDt;
+      if (pos < -20.0) {
+        pos = -20.0;
+        if (vel < 0.0) vel = 0.0;
+      } else if (pos > 3.0) {
+        pos = 3.0;
+        if (vel > 0.0) vel = 0.0;
+      }
+    }
+    return (db: pos, vel: vel);
+  }
+}
+
 /// Shared allocation-lean 60fps metering state machine gated by active panes.
 ///
 /// Reused by [ModularMeterBar], [VisualizerBar], and [CompactMeterDockShell] so
 /// waveform timestamps, AES-17 RMS +3, VU LRmax ballistics, and Display Trim
 /// behave identically across every meter host.
 class MeterIngestController {
+  final Stopwatch _clock = Stopwatch()..start();
   static const int maxWaveSlices = 360;
   static const int maxSpecFallbackRows = 96;
   static const int maxStereoTrail = 4;
@@ -581,10 +655,10 @@ class MeterIngestController {
     _lastStats = stats;
     _lastActive = active;
 
-    final int nowMs = nowMsOverride ?? DateTime.now().millisecondsSinceEpoch;
+    final int nowMs = nowMsOverride ?? _clock.elapsedMilliseconds;
     final double dt = _lastMs == 0
         ? 0.016
-        : ((nowMs - _lastMs) / 1000.0).clamp(0.008, 0.10);
+        : ((nowMs - _lastMs) / 1000.0).clamp(0.004, 0.10);
     _lastMs = nowMs;
 
     if (!active) {
@@ -653,12 +727,15 @@ class MeterIngestController {
 
       final bandsPeak = stats.visualizerPeaks;
       final double sm = prefs.spectrumSmoothing.clamp(0.0, 0.95);
-      // Higher smoothing slows release (from ~60 dB/s down to ~6 dB/s)
-      final double relDbPerSec = 60.0 * (1.0 - sm * 0.88);
+      // Fast EDM-grade release (132 dB/s at 0% smoothing down to ~16 dB/s at 95%)
+      // and instantaneous 1.0 attack at low smoothing so kicks/vocals snap immediately!
+      final double relDbPerSec = 132.0 * (1.0 - sm * 0.88);
       final double relFactor =
           math.pow(10.0, -(relDbPerSec * dt) / 20.0).toDouble();
-      final double atkBlend = (1.0 - sm * 0.65).clamp(0.15, 1.0);
-      final double peakRel = math.pow(10.0, -(26.0 * dt) / 20.0).toDouble();
+      final double atkBlend = sm <= 0.12
+          ? 1.0
+          : (1.0 - sm * 0.65).clamp(0.18, 1.0);
+      final double peakRel = math.pow(10.0, -(28.0 * dt) / 20.0).toDouble();
 
       double maxBand = 0.0;
       int maxIdx = 0;
@@ -816,50 +893,84 @@ class MeterIngestController {
         loudnessHistory.removeAt(0);
       }
 
-      // Calibrated VU spring-damper (+14.0 dB reference + user vuCalDb)
+      // Calibrated VU spring-damper honoring prefs.vuBallistics
+      // (Aggressive / Fast PPM / Classic VU) with unconditionally stable sub-stepping.
       final double vuAmpL = _safePos(stats.outputVuL) * trimGain;
       final double vuAmpR = _safePos(stats.outputVuR) * trimGain;
       final double corr =
           stats.corrOverall.isFinite ? stats.corrOverall.clamp(-1.0, 1.0) : 0.0;
-      final double vuAvg = (vuAmpL + vuAmpR) * 0.5;
-      final double vuAmpMid =
-          vuAvg * math.sqrt(((1.0 + corr) * 0.5).clamp(0.0, 1.0));
-      final double vuAmpSide =
-          vuAvg * math.sqrt(((1.0 - corr) * 0.5).clamp(0.0, 1.0));
+
+      final dL = VuBallisticsSolver.resolveDrive(
+        ballistics: prefs.vuBallistics,
+        peak: peakL,
+        rms: rmsL,
+        vu: vuAmpL,
+      );
+      final dR = VuBallisticsSolver.resolveDrive(
+        ballistics: prefs.vuBallistics,
+        peak: peakR,
+        rms: rmsR,
+        vu: vuAmpR,
+      );
+      final double driveAvg = (dL.drive + dR.drive) * 0.5;
+      final double driveMid =
+          driveAvg * math.sqrt(((1.0 + corr) * 0.5).clamp(0.0, 1.0));
+      final double driveSide =
+          driveAvg * math.sqrt(((1.0 - corr) * 0.5).clamp(0.0, 1.0));
 
       final double targetL =
-          (VizMath.ampToDb(vuAmpL, floorDb: -36.0) + 14.0 + prefs.vuCalDb)
+          (VizMath.ampToDb(dL.drive, floorDb: -48.0) + 14.0 + prefs.vuCalDb)
               .clamp(-20.0, 3.0);
       final double targetR =
-          (VizMath.ampToDb(vuAmpR, floorDb: -36.0) + 14.0 + prefs.vuCalDb)
+          (VizMath.ampToDb(dR.drive, floorDb: -48.0) + 14.0 + prefs.vuCalDb)
               .clamp(-20.0, 3.0);
       final double targetMid =
-          (VizMath.ampToDb(vuAmpMid, floorDb: -36.0) + 14.0 + prefs.vuCalDb)
+          (VizMath.ampToDb(driveMid, floorDb: -48.0) + 14.0 + prefs.vuCalDb)
               .clamp(-20.0, 3.0);
       final double targetSide =
-          (VizMath.ampToDb(vuAmpSide, floorDb: -36.0) + 14.0 + prefs.vuCalDb)
+          (VizMath.ampToDb(driveSide, floorDb: -48.0) + 14.0 + prefs.vuCalDb)
               .clamp(-20.0, 3.0);
 
-      const double omega = 13.5;
-      const double zeta = 0.86;
-      _vuVelL +=
-          (omega * omega * (targetL - needleDbL) - 2 * zeta * omega * _vuVelL) *
-              dt;
-      _vuVelR +=
-          (omega * omega * (targetR - needleDbR) - 2 * zeta * omega * _vuVelR) *
-              dt;
-      _vuVelMid +=
-          (omega * omega * (targetMid - needleDbMid) -
-                  2 * zeta * omega * _vuVelMid) *
-              dt;
-      _vuVelSide +=
-          (omega * omega * (targetSide - needleDbSide) -
-                  2 * zeta * omega * _vuVelSide) *
-              dt;
-      needleDbL = (needleDbL + _vuVelL * dt).clamp(-20.0, 3.0);
-      needleDbR = (needleDbR + _vuVelR * dt).clamp(-20.0, 3.0);
-      needleDbMid = (needleDbMid + _vuVelMid * dt).clamp(-20.0, 3.0);
-      needleDbSide = (needleDbSide + _vuVelSide * dt).clamp(-20.0, 3.0);
+      final resL = VuBallisticsSolver.step(
+        currentDb: needleDbL,
+        currentVel: _vuVelL,
+        targetDb: targetL,
+        omega: dL.omega,
+        zeta: dL.zeta,
+        dt: dt,
+      );
+      final resR = VuBallisticsSolver.step(
+        currentDb: needleDbR,
+        currentVel: _vuVelR,
+        targetDb: targetR,
+        omega: dR.omega,
+        zeta: dR.zeta,
+        dt: dt,
+      );
+      final resMid = VuBallisticsSolver.step(
+        currentDb: needleDbMid,
+        currentVel: _vuVelMid,
+        targetDb: targetMid,
+        omega: dL.omega,
+        zeta: dL.zeta,
+        dt: dt,
+      );
+      final resSide = VuBallisticsSolver.step(
+        currentDb: needleDbSide,
+        currentVel: _vuVelSide,
+        targetDb: targetSide,
+        omega: dL.omega,
+        zeta: dL.zeta,
+        dt: dt,
+      );
+      needleDbL = resL.db;
+      _vuVelL = resL.vel;
+      needleDbR = resR.db;
+      _vuVelR = resR.vel;
+      needleDbMid = resMid.db;
+      _vuVelMid = resMid.vel;
+      needleDbSide = resSide.db;
+      _vuVelSide = resSide.vel;
     }
 
     // 60fps Scrolling Waveform & True Correlation-Weighted Mid/Side Dual-Lane

@@ -5,7 +5,6 @@ import 'package:provider/provider.dart';
 import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/shared_stats_service.dart';
-import 'package:viper4windows/services/studio_automation_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/theme/theme_controller.dart';
 import 'package:viper4windows/utils/db_format.dart';
@@ -13,7 +12,6 @@ import 'package:viper4windows/widgets/glass_card.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 import 'package:viper4windows/widgets/locked_text_width.dart';
 import 'package:viper4windows/widgets/rack_grid.dart';
-import 'package:viper4windows/widgets/searchable_picker.dart';
 import 'package:viper4windows/widgets/studio_pressable.dart';
 
 class OutputPage extends StatelessWidget {
@@ -37,20 +35,13 @@ class OutputPage extends StatelessWidget {
         StudioPageHeader(
           title: 'Output & Themes',
           subtitle:
-              'Output gain, pan, 4× True-Peak ISP limiter, global hotkeys, and studio themes',
+              'Output gain, pan, 4× True-Peak ISP limiter, dither, and studio themes',
         ),
         _buildOutputCard(state, l),
         const SizedBox(height: 18),
         _sectionHeader(
-          'Global Studio Hotkeys',
-          'System-wide Win32 shortcuts (works minimized to tray)',
-        ),
-        const SizedBox(height: 10),
-        _buildGlobalHotkeysCard(state),
-        const SizedBox(height: 18),
-        _sectionHeader(
           'Appearance',
-          '${ViperTheme.themes.where((t) => t.isStudio).length} Pro-Audio DAW / VST console skins & ${ViperTheme.themes.where((t) => t.isOled).length} Pure OLED themes',
+          '${ViperTheme.themes.length} Pro-Audio Console, Pure OLED Black, Pastel Studio & Mastering Lab themes',
         ),
         const SizedBox(height: 10),
         _buildAppearanceCard(),
@@ -84,9 +75,6 @@ class OutputPage extends StatelessWidget {
     final controller = ThemeController.instance;
     final active = controller.current;
     final activeBgHex = AppColors.toHexRgb(active.background);
-    final studioThemes =
-        ViperTheme.themes.where((t) => t.isStudio).toList();
-    final oledThemes = ViperTheme.themes.where((t) => t.isOled).toList();
 
     return GlassCard(
       child: Column(
@@ -152,56 +140,49 @@ class OutputPage extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Text(
-            'PRO-AUDIO CONSOLE (${studioThemes.length})',
-            style: TextStyle(
-              fontFamily: 'Consolas',
-              fontSize: 9.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.8,
-              color: AppColors.subtitleText,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final theme in studioThemes)
-                _themeChip(
-                  theme,
-                  selected: active.id == theme.id,
-                  onTap: () => controller.setTheme(theme.id),
-                ),
+          for (int ci = 0; ci < ViperThemeCategory.values.length; ci++) ...[
+            if (ci > 0) ...[
+              const SizedBox(height: 14),
+              Container(height: 1, color: AppColors.divider),
             ],
-          ),
-          const SizedBox(height: 14),
-          Container(height: 1, color: AppColors.divider),
-          const SizedBox(height: 12),
-          Text(
-            'PURE OLED (${oledThemes.length})',
-            style: TextStyle(
-              fontFamily: 'Consolas',
-              fontSize: 9.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.8,
-              color: AppColors.subtitleText,
+            const SizedBox(height: 12),
+            Builder(
+              builder: (_) {
+                final cat = ViperThemeCategory.values[ci];
+                final list = ViperTheme.themes
+                    .where((t) => t.category == cat)
+                    .toList();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${cat.sectionLabel} (${list.length})',
+                      style: TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                        color: AppColors.subtitleText,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final theme in list)
+                          _themeChip(
+                            theme,
+                            selected: active.id == theme.id,
+                            onTap: () => controller.setTheme(theme.id),
+                          ),
+                      ],
+                    ),
+                  ],
+                );
+              },
             ),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final theme in oledThemes)
-                _themeChip(
-                  theme,
-                  selected: active.id == theme.id,
-                  onTap: () => controller.setTheme(theme.id),
-                ),
-            ],
-          ),
+          ],
         ],
       ),
     );
@@ -640,194 +621,6 @@ class OutputPage extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-
-  Widget _buildGlobalHotkeysCard(ViperState state) {
-    final presets = state.presetFiles;
-    return GlassCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Icon(
-                      FluentIcons.keyboard_classic,
-                      size: 14,
-                      color: state.globalHotkeysEnabled
-                          ? AppColors.accentText
-                          : AppColors.subtitleText,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        'Enable System-Wide Hotkeys',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.enabledText,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              ToggleSwitch(
-                checked: state.globalHotkeysEnabled,
-                leadingContent: true,
-                content: LockedTextWidth(
-                  sizerSamples: const ['ON', 'OFF'],
-                  alignment: Alignment.centerRight,
-                  style: const TextStyle(
-                    fontFamily: 'Consolas',
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                  ),
-                  child: Text(
-                    state.globalHotkeysEnabled ? 'ON' : 'OFF',
-                    maxLines: 1,
-                    softWrap: false,
-                    style: TextStyle(
-                      fontFamily: 'Consolas',
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: state.globalHotkeysEnabled
-                          ? AppColors.accentText
-                          : AppColors.subtitleText,
-                    ),
-                  ),
-                ),
-                onChanged: (v) => state.setGlobalHotkeysEnabled(v),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              for (final hk in StudioAutomationService.defaultHotkeys.take(5))
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.recessedSurface,
-                        borderRadius: BorderRadius.circular(2.5),
-                        border: Border.all(color: AppColors.hairline),
-                      ),
-                      child: Text(
-                        hk.shortcutLabel,
-                        style: TextStyle(
-                          fontFamily: 'Consolas',
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.accentText,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        hk.action,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: AppColors.subtitleText,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            'Quick Preset Slots (Ctrl + Alt + 1..4)',
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: AppColors.subtitleText,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              for (int slot = 0; slot < 4; slot++)
-                SizedBox(
-                  width: 340,
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.recessedSurface,
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: AppColors.hairline),
-                        ),
-                        child: Text(
-                          'C+A+${slot + 1}',
-                          style: TextStyle(
-                            fontFamily: 'Consolas',
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.accentText,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: SearchableFileSelector(
-                          title: 'Hotkey Slot Ctrl+Alt+${slot + 1}',
-                          selectedItem: presets.contains(state.quickPresetSlots[slot])
-                              ? state.quickPresetSlots[slot]
-                              : '',
-                          items: presets,
-                          emptyLabel: '(Unassigned)',
-                          onSelected: (val) => state.setQuickPresetSlot(slot, val),
-                        ),
-                      ),
-                      const SizedBox(width: 2),
-                      Tooltip(
-                        message: state.quickPresetSlots[slot].isNotEmpty
-                            ? 'Clear slot'
-                            : 'Slot is unassigned',
-                        child: IconButton(
-                          icon: Icon(
-                            FluentIcons.clear,
-                            size: 10,
-                            color: state.quickPresetSlots[slot].isNotEmpty
-                                ? AppColors.subtitleText
-                                : AppColors.disabledText,
-                          ),
-                          onPressed: state.quickPresetSlots[slot].isNotEmpty
-                              ? () => state.setQuickPresetSlot(slot, '')
-                              : null,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }

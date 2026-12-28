@@ -410,6 +410,54 @@ class SpectrumPainter extends CustomPainter {
     }
   }
 
+  // Bounded LUT cache (<= 16 entries) + reusable scratch buffers eliminate
+  // 1,440 pow/log calls and 3 List allocations per SpectrumPainter frame.
+  static final Map<String, ({Int16List i0, Int16List i1, Float32List frac, Float32List octFrom1k})>
+      _curveLutCache = {};
+  static Float32List _curveDbScratch = Float32List(256);
+  static Float32List _peakDbScratch = Float32List(256);
+  static Float32List _secDbScratch = Float32List(256);
+
+  static ({Int16List i0, Int16List i1, Float32List frac, Float32List octFrom1k})
+      _getCurveLut(String scale, double nyquist, int count) {
+    final key = '$scale|${nyquist.round()}|$count';
+    final cached = _curveLutCache[key];
+    if (cached != null) return cached;
+    if (_curveLutCache.length >= 16) {
+      _curveLutCache.remove(_curveLutCache.keys.first);
+    }
+    final i0 = Int16List(count);
+    final i1 = Int16List(count);
+    final frac = Float32List(count);
+    final octFrom1k = Float32List(count);
+    final double logDen = math.log(nyquist / 20.0);
+    for (int i = 0; i < count; i++) {
+      final t = count > 1 ? i / (count - 1) : 0.0;
+      final freq = normXToFreq(t, scale, nyquist);
+      final logPos = (math.log(freq.clamp(20.0, nyquist) / 20.0) / logDen).clamp(0.0, 1.0);
+      final idxF = (logPos * 128.0 - 0.5).clamp(0.0, 127.0);
+      final lo = idxF.floor().clamp(0, 127);
+      final hi = math.min(127, lo + 1);
+      i0[i] = lo;
+      i1[i] = hi;
+      frac[i] = (idxF - lo).toDouble();
+      octFrom1k[i] = (math.log(freq.clamp(20.0, 24000.0) / 1000.0) / math.ln2).toDouble();
+    }
+    final entry = (i0: i0, i1: i1, frac: frac, octFrom1k: octFrom1k);
+    _curveLutCache[key] = entry;
+    return entry;
+  }
+
+  static double _sampleLutAt(List<double> src, int lo, int hi, double f) {
+    if (src.isEmpty) return 0.0;
+    final int maxIdx = src.length - 1;
+    final double a = src[lo <= maxIdx ? lo : maxIdx];
+    final double b = src[hi <= maxIdx ? hi : maxIdx];
+    final double sa = (a.isFinite && a > 0.0) ? a : 0.0;
+    final double sb = (b.isFinite && b > 0.0) ? b : 0.0;
+    return sa + (sb - sa) * f;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     // 2-tier Studio Header:
@@ -457,28 +505,36 @@ class SpectrumPainter extends CustomPainter {
       topLabels: compact,
     );
 
-    final int curvePoints = switch (fftSize) {
+    final int targetPts = switch (fftSize) {
       1024 => 96,
       2048 => 144,
-      4096 => 208,
-      8192 => 288,
-      16384 => 384,
-      _ => 480,
+      4096 => 192,
+      8192 => 224,
+      _ => 256,
     };
-    final List<double> curveDb = List<double>.filled(curvePoints, _effMinDb);
-    final List<double> peakDbArr = List<double>.filled(curvePoints, _effMinDb);
+    final int curvePoints = targetPts.clamp(64, math.max(96, plotW.round()).clamp(96, 256));
+    if (_curveDbScratch.length < curvePoints) {
+      _curveDbScratch = Float32List(curvePoints);
+      _peakDbScratch = Float32List(curvePoints);
+      _secDbScratch = Float32List(curvePoints);
+    }
+    final lut = _getCurveLut(fftScale, nyquist, curvePoints);
+    final List<double> curveDb = Float32List.sublistView(_curveDbScratch, 0, curvePoints);
+    final List<double> peakDbArr = Float32List.sublistView(_peakDbScratch, 0, curvePoints);
+    final bool hasSec = secondaryBands != null && secondaryBands!.isNotEmpty;
     final List<double>? secDb =
-        (secondaryBands != null && secondaryBands!.isNotEmpty)
-        ? List<double>.filled(curvePoints, _effMinDb)
-        : null;
+        hasSec ? Float32List.sublistView(_secDbScratch, 0, curvePoints) : null;
+    final double floorDb = _effMinDb - 18.0;
+    final bool hasTilt = tiltDbPerOct.abs() >= 1e-4;
     for (int i = 0; i < curvePoints; i++) {
-      final t = i / (curvePoints - 1);
-      final freq = normXToFreq(t, fftScale, nyquist);
-      final double tilt = _tiltAt(freq);
-      curveDb[i] = VizMath.ampToDb(_sampleBandsAtFreq(bands, freq, nyquist), floorDb: _effMinDb - 18.0) + tilt;
-      peakDbArr[i] = VizMath.ampToDb(_sampleBandsAtFreq(peaks, freq, nyquist), floorDb: _effMinDb - 18.0) + tilt;
+      final int lo = lut.i0[i];
+      final int hi = lut.i1[i];
+      final double f = lut.frac[i];
+      final double tilt = hasTilt ? lut.octFrom1k[i] * tiltDbPerOct : 0.0;
+      curveDb[i] = VizMath.ampToDb(_sampleLutAt(bands, lo, hi, f), floorDb: floorDb) + tilt;
+      peakDbArr[i] = VizMath.ampToDb(_sampleLutAt(peaks, lo, hi, f), floorDb: floorDb) + tilt;
       if (secDb != null) {
-        secDb[i] = VizMath.ampToDb(_sampleBandsAtFreq(secondaryBands!, freq, nyquist), floorDb: _effMinDb - 18.0) + tilt;
+        secDb[i] = VizMath.ampToDb(_sampleLutAt(secondaryBands!, lo, hi, f), floorDb: floorDb) + tilt;
       }
     }
 
@@ -1766,6 +1822,10 @@ class StereometerPainter extends CustomPainter {
     return Color.fromARGB(255, r, g, b);
   }
 
+  @visibleForTesting
+  Offset mapSampleForTest(double rawL, double rawR, Rect rect, {double gain = 1.0}) =>
+      _mapSample(rawL, rawR, rect, gain: gain);
+
   Offset _mapSample(double rawL, double rawR, Rect rect, {double gain = 1.0}) {
     final l = rawL.isFinite ? (rawL * gain).clamp(-2.0, 2.0) : 0.0;
     final r = rawR.isFinite ? (rawR * gain).clamp(-2.0, 2.0) : 0.0;
@@ -1812,10 +1872,15 @@ class StereometerPainter extends CustomPainter {
       );
     }
     if (mode == 'Lissajous') {
+      // Broadcast 45°-rotated Audio Goniometer Lissajous: Mono (L == R) stands
+      // strictly VERTICAL (M axis), Left leans -45°, Right leans +45°, Anti-phase
+      // lies HORIZONTAL (S axis) — never a crooked 45° mono diagonal!
       final radius = math.min(rect.width, rect.height) * (compact ? 0.47 : 0.45);
+      final x = (r - l) * invSqrt2;
+      final y = (l + r) * invSqrt2;
       return Offset(
-        rect.center.dx + l.clamp(-1.05, 1.05) * radius,
-        rect.center.dy - r.clamp(-1.05, 1.05) * radius,
+        rect.center.dx + x.clamp(-1.05, 1.05) * radius,
+        rect.center.dy - y.clamp(-1.05, 1.05) * radius,
       );
     }
     // Linear - Bipolar (1:1 rotated diamond goniometer)
@@ -2046,11 +2111,12 @@ class StereometerPainter extends CustomPainter {
     canvas.drawLine(Offset(cx + d, cy - d), Offset(cx - d, cy + d), gridPaint);
 
     if (!compact) {
-      // Unrotated Cartesian Lissajous: horizontal X = L, vertical Y = R, +45° = M, -45° = S
-      _drawAxisTag(canvas, 'L', Offset(cx + radius + 3, cy - 5));
-      _drawAxisTag(canvas, 'R', Offset(cx - 3.5, cy - radius - 11));
-      _drawAxisTag(canvas, 'M', Offset(cx + d + 3, cy - d - 8));
-      _drawAxisTag(canvas, 'S', Offset(cx - d - 11, cy - d - 8));
+      // Broadcast 45°-rotated Audio Goniometer: Vertical = M (Mono),
+      // -45° = L, +45° = R, Horizontal = S (Side / Anti-phase)
+      _drawAxisTag(canvas, 'M', Offset(cx - 4.0, cy - radius - 11));
+      _drawAxisTag(canvas, 'L', Offset(cx - d - 11, cy - d - 8));
+      _drawAxisTag(canvas, 'R', Offset(cx + d + 3, cy - d - 8));
+      _drawAxisTag(canvas, 'S', Offset(cx + radius + 3, cy - 5));
     }
   }
 
@@ -2237,12 +2303,16 @@ class FlatVuGeometry {
     required this.needleTopY,
   });
 
-  /// Returns the exact needle tip point on the clamped top line for [vuDb] in `-20..+3`.
+  /// Returns the exact needle tip point on the calibrated tick top line for
+  /// [vuDb] in `-20..+3`, aligned with the slight architectural tick slant.
   Offset needleTipForDb(double vuDb) {
     final safe = vuDb.isFinite ? vuDb.clamp(-20.0, 3.0) : -20.0;
     final norm = ((safe + 20.0) / 23.0).clamp(0.0, 1.0);
     final curved = math.pow(norm, 1.24).toDouble();
-    final double x = barLeft + curved * (barRight - barLeft);
+    final double barSpan = barRight - barLeft;
+    final double slant = math.min(8.0, inner.width * 0.032);
+    final double tickLean = (curved - 0.5) * slant * 0.7;
+    final double x = barLeft + curved * barSpan + tickLean;
     return Offset(x.clamp(inner.left + 1.0, inner.right - 1.0), needleTopY);
   }
 }
@@ -2328,16 +2398,15 @@ class VuMeterPainter extends CustomPainter {
     final double hPad = (inner.width * 0.08).clamp(4.0, 22.0);
     final double barLeft = inner.left + hPad;
     final double barRight = math.max(barLeft + 10.0, inner.right - hPad);
-    final double barY = inner.top + inner.height * 0.60;
-    final double tickTopY = math.max(inner.top + 10.0, barY - inner.height * 0.16);
-    final double dotY = math.min(inner.bottom - 8.0, barY + inner.height * 0.12);
-    final double needleTopY = (inner.top + inner.height * 0.08).clamp(
-      inner.top + 1.0,
-      tickTopY,
-    );
+    final double barY = inner.top + inner.height * 0.58;
+    // Leave clean headroom above ticks for the 20..3 numerals so the needle NEVER
+    // pierces through the numbers or shoots into top blank margin.
+    final double tickTopY = math.max(inner.top + 14.0, barY - inner.height * 0.18);
+    final double dotY = math.min(inner.bottom - 12.0, barY + inner.height * 0.14);
+    final double needleTopY = tickTopY;
     final Offset pivot = Offset(
       inner.center.dx,
-      math.min(inner.bottom - 1.0, inner.bottom - inner.height * 0.02),
+      math.min(inner.bottom - 1.5, barY + inner.height * 0.34),
     );
     return FlatVuGeometry(
       inner: inner,
@@ -2788,17 +2857,27 @@ class VuMeterPainter extends CustomPainter {
         }
       }
 
-      // Bold sweeping orange needle (average L+R in singleDial mode, or per-channel in dual mode)
+      // Bold sweeping orange needle clipped strictly to the calibrated scale band
+      // [tickTopY .. barY + barThick * 0.65] so it never slashes through top numerals
+      // or bottom percentage modulation dots!
       final double db = dual
           ? (d == 0 ? needleDbL : needleDbR)
           : _resolvedSingleNeedleDb();
       final Offset tip = g.needleTipForDb(db);
+      final double needleBottomY = math.min(g.dotY - 4.0, g.barY + barThick * 0.65);
+      canvas.save();
+      canvas.clipRect(Rect.fromLTRB(
+        g.inner.left,
+        g.tickTopY - 1.0,
+        g.inner.right,
+        math.max(g.tickTopY + 2.0, needleBottomY),
+      ));
       canvas.drawLine(
         g.pivot + const Offset(1.5, 0),
         tip + const Offset(1.5, 0),
         Paint()
           ..color = Colors.black.withValues(alpha: 0.35)
-          ..strokeWidth = 3.2
+          ..strokeWidth = 3.0
           ..strokeCap = StrokeCap.round,
       );
       canvas.drawLine(
@@ -2806,9 +2885,10 @@ class VuMeterPainter extends CustomPainter {
         tip,
         Paint()
           ..color = const Color(0xFFFF7F00)
-          ..strokeWidth = 2.6
+          ..strokeWidth = 2.4
           ..strokeCap = StrokeCap.round,
       );
+      canvas.restore();
 
       // Peak (Yellow) & Clip (Red) LED Indicators (bottom-right, avoiding +3 numeral)
       if ((showPeakIndicator || showClipIndicator) && g.inner.width >= 104.0) {
@@ -4575,6 +4655,7 @@ class SpectrogramPainter extends CustomPainter {
   final bool showPianoOverlay;
   final double sampleRate;
   final ui.Image? waterfallImage; // Optional 128-bin GPU texture (1 draw call @ 60fps)
+  final ui.Image? Function()? getWaterfallImage;
   final bool verticalScrollUp; // Authentic upward waterfall (dy < 0)
   final bool compact;
   final double fade; // 0.0..1.0 trailing edge fade into floor
@@ -4583,6 +4664,7 @@ class SpectrogramPainter extends CustomPainter {
   final int? frameSeq;
 
   const SpectrogramPainter({
+    super.repaint,
     required this.history,
     required this.maxHistory,
     required this.palette,
@@ -4597,6 +4679,7 @@ class SpectrogramPainter extends CustomPainter {
     required this.showPianoOverlay,
     this.sampleRate = 48000.0,
     this.waterfallImage,
+    this.getWaterfallImage,
     this.verticalScrollUp = true,
     this.compact = false,
     this.fade = 0.0,
@@ -4707,7 +4790,7 @@ class SpectrogramPainter extends CustomPainter {
     canvas.drawRect(Offset.zero & size, Paint()..color = lut[0]);
 
     // Fast GPU-uploaded 128-bin waterfall texture path (1 drawImageRect call!)
-    final img = waterfallImage;
+    final img = getWaterfallImage?.call() ?? waterfallImage;
     if (img != null) {
       final double imgW = img.width.toDouble();
       final double imgH = img.height.toDouble();

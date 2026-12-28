@@ -281,7 +281,6 @@ class SharedStatsService {
   int _heartbeatCounter = 0;
   int _lastCommittedSeq = 0;
   final Uint8List _snapshotBuf = Uint8List(_mapSize);
-  late final ByteData _snapshotBd = ByteData.sublistView(_snapshotBuf);
 
   late final DynamicLibrary _kernel32;
   late final _OpenFileMappingWDart _openFileMapping;
@@ -338,13 +337,27 @@ class SharedStatsService {
         _heartbeatCounter;
   }
 
-  static Float32List _readFloatList(ByteData bd, int byteOffset, int count) {
-    final list = Float32List(count);
+  /// Zero-copy slice over a fresh per-frame owned [Uint8List] snapshot buffer,
+  /// sanitizing any non-finite floats in-place (1 bulk 9.9 KB copy per frame
+  /// instead of 19 separate Float32List allocations + 2,440 ByteData loops,
+  /// while keeping every returned [SharedStats] snapshot 100% immutable for
+  /// phosphor trails and `identical()` checks).
+  static Float32List _sliceSanitizedFloatList(
+    Uint8List frameBytes,
+    int byteOffset,
+    int count,
+  ) {
+    final view = Float32List.sublistView(
+      frameBytes,
+      byteOffset,
+      byteOffset + count * 4,
+    );
     for (int i = 0; i < count; i++) {
-      final v = bd.getFloat32(byteOffset + i * 4, Endian.little);
-      list[i] = v.isFinite ? v : 0.0;
+      if (!view[i].isFinite) {
+        view[i] = 0.0;
+      }
     }
-    return list;
+    return view;
   }
 
   SharedStats read() {
@@ -361,8 +374,9 @@ class SharedStatsService {
       int committedSeq = 0;
       for (int attempt = 0; attempt < 5; attempt++) {
         final seq1 = seqPtr.value;
+        if (seq1 == 0) return _lastGood; // Kernel-zeroed SHM before first APO commit
         if ((seq1 & 1) != 0) continue; // APO mid-write
-        if (seq1 == _lastCommittedSeq && _lastCommittedSeq != 0) {
+        if (seq1 == _lastCommittedSeq) {
           return _lastGood;
         }
         _snapshotBuf.setRange(0, _mapSize, shmView);
@@ -376,7 +390,8 @@ class SharedStatsService {
       if (!consistent) return _lastGood;
       _lastCommittedSeq = committedSeq;
 
-      final bd = _snapshotBd;
+      final frameBytes = Uint8List.fromList(_snapshotBuf);
+      final bd = ByteData.sublistView(frameBytes);
       double f32(int off, [double fallback = 0.0]) {
         final v = bd.getFloat32(off, Endian.little);
         return v.isFinite ? v : fallback;
@@ -388,12 +403,12 @@ class SharedStatsService {
         outputPeakL: f32(8),
         outputPeakR: f32(12),
         cpuMicroseconds: bd.getUint32(16, Endian.little),
-        visualizerBandsL: _readFloatList(bd, 20, 128),
-        visualizerBandsR: _readFloatList(bd, 20 + 512, 128),
-        visualizerPeaksL: _readFloatList(bd, 20 + 1024, 128),
-        visualizerPeaksR: _readFloatList(bd, 20 + 1536, 128),
-        waveformL: _readFloatList(bd, 20 + 2048, 128),
-        waveformR: _readFloatList(bd, 20 + 2560, 128),
+        visualizerBandsL: _sliceSanitizedFloatList(frameBytes, 20, 128),
+        visualizerBandsR: _sliceSanitizedFloatList(frameBytes, 20 + 512, 128),
+        visualizerPeaksL: _sliceSanitizedFloatList(frameBytes, 20 + 1024, 128),
+        visualizerPeaksR: _sliceSanitizedFloatList(frameBytes, 20 + 1536, 128),
+        waveformL: _sliceSanitizedFloatList(frameBytes, 20 + 2048, 128),
+        waveformR: _sliceSanitizedFloatList(frameBytes, 20 + 2560, 128),
         blockFrames: bd.getUint32(_offBlockFrames, Endian.little),
         outputRmsL: f32(_offMeteringBase),
         outputRmsR: f32(_offMeteringBase + 4),
@@ -410,16 +425,16 @@ class SharedStatsService {
         energyHigh: f32(_offMeteringBase + 48),
         vizCpuMicroseconds: bd.getUint32(_offVizCpuUs, Endian.little),
         rtLockSkipCount: bd.getUint32(_offRtLockSkip, Endian.little),
-        visualizerBandsMid: _readFloatList(bd, _offBandsMid, 128),
-        visualizerBandsSide: _readFloatList(bd, _offBandsSide, 128),
-        stereoL: _readFloatList(bd, _offStereoL, 256),
-        stereoR: _readFloatList(bd, _offStereoR, 256),
-        stereoLowL: _readFloatList(bd, _offStereoLowL, 128),
-        stereoLowR: _readFloatList(bd, _offStereoLowR, 128),
-        stereoMidL: _readFloatList(bd, _offStereoMidL, 128),
-        stereoMidR: _readFloatList(bd, _offStereoMidR, 128),
-        stereoHighL: _readFloatList(bd, _offStereoHighL, 128),
-        stereoHighR: _readFloatList(bd, _offStereoHighR, 128),
+        visualizerBandsMid: _sliceSanitizedFloatList(frameBytes, _offBandsMid, 128),
+        visualizerBandsSide: _sliceSanitizedFloatList(frameBytes, _offBandsSide, 128),
+        stereoL: _sliceSanitizedFloatList(frameBytes, _offStereoL, 256),
+        stereoR: _sliceSanitizedFloatList(frameBytes, _offStereoR, 256),
+        stereoLowL: _sliceSanitizedFloatList(frameBytes, _offStereoLowL, 128),
+        stereoLowR: _sliceSanitizedFloatList(frameBytes, _offStereoLowR, 128),
+        stereoMidL: _sliceSanitizedFloatList(frameBytes, _offStereoMidL, 128),
+        stereoMidR: _sliceSanitizedFloatList(frameBytes, _offStereoMidR, 128),
+        stereoHighL: _sliceSanitizedFloatList(frameBytes, _offStereoHighL, 128),
+        stereoHighR: _sliceSanitizedFloatList(frameBytes, _offStereoHighR, 128),
         apoPid: bd.getUint32(_offApoPid, Endian.little),
         apoAudioTid: bd.getUint32(_offApoAudioTid, Endian.little),
         streamSampleRate: bd.getUint32(_offStreamSampleRate, Endian.little),
@@ -430,14 +445,14 @@ class SharedStatsService {
         deltaMeanMid: f32(_offDeltaMeanMid),
         deltaMeanSide: f32(_offDeltaMeanSide),
         apoRegFlags: bd.getUint32(_offApoRegFlags, Endian.little),
-        preFxBands: _readFloatList(bd, _offPreFxBands, 128),
+        preFxBands: _sliceSanitizedFloatList(frameBytes, _offPreFxBands, 128),
         truePeakDbL: f32(_offTruePeakDbL, -96.0),
         truePeakDbR: f32(_offTruePeakDbR, -96.0),
         truePeakGrDb: f32(_offTruePeakGrDb, 0.0),
         loudnessMatchGainDb: f32(_offLoudnessMatchGainDb, 0.0),
         preFxLufsMomentary: f32(_offPreFxLufs, -70.0),
         signalGenCurrentHz: f32(_offSignalGenHz, 0.0),
-        stagePeakDb: _readFloatList(bd, _offStagePeakDb, 8),
+        stagePeakDb: _sliceSanitizedFloatList(frameBytes, _offStagePeakDb, 8),
       );
       _lastGood = stats;
       return stats;
@@ -451,7 +466,8 @@ class SharedStatsService {
         _handle = 0;
       }
       _lastCommittedSeq = 0;
-      return SharedStats();
+      _lastGood = SharedStats();
+      return _lastGood;
     }
   }
 

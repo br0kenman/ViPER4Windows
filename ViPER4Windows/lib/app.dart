@@ -307,6 +307,7 @@ class _ShellState extends State<_Shell> with WindowListener {
 
   Future<void> _restoreWindow() async {
     _viper.setUiVisible(true);
+    StudioMeterNativeService.instance.setUiClockVisible(true);
     if (_activeDockMode != null) {
       await _exitDock();
       return;
@@ -499,6 +500,7 @@ class _ShellState extends State<_Shell> with WindowListener {
       }
       await windowManager.show();
       _viper.setUiVisible(true);
+      StudioMeterNativeService.instance.setUiClockVisible(true);
       await windowManager.focus();
       if (mounted) {
         setState(() => _activeDockMode = null);

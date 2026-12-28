@@ -1,4 +1,4 @@
-# Architecture: ViPER4Windows v2.1.3 (Studio Console Edition)
+# Architecture: ViPER4Windows v2.1.4 (Studio Console Edition)
 
 High-level technical architecture of the 64-bit Windows Audio Processing Object (APO) driver, lock-free shared-memory IPC layer, native Win32/WASAPI desktop bridge, and Flutter Studio Console. For full upstream open-source attribution, see [`../CREDITS.md`](../CREDITS.md).
 
@@ -55,12 +55,12 @@ High-level technical architecture of the 64-bit Windows Audio Processing Object 
 
 ### 2.2 Shared Memory Stats v4 (APO → GUI)
 - **Mapping**: `Global\ViPER4Windows_Stats_v4`
-- **Layout**: **9916 bytes** (`static_assert` verified in `ViPER4WindowsAPO/SharedStats.h`), 5-attempt lock-free seqlock read in `SharedStatsService.read()` returning zero-boxing `Float32List` views.
+- **Layout**: **9916 bytes** (`static_assert` verified in `ViPER4WindowsAPO/SharedStats.h`), single atomic `statsWriteSeq` commit per `APOProcess` block (combining `ViPER::process` telemetry & `UpdateStreamTelemetry`), 5-attempt lock-free seqlock read in `SharedStatsService.read()` performing one 9.9 KB bulk snapshot copy + in-place finite sanitization + zero-copy `Float32List.sublistView` slices.
 - **Telemetry**:
   - Peak/RMS/VU (L/R), ITU-R BS.1770-4 Momentary & Short-Term LUFS, 4× True-Peak L/R + Limiter Gain Reduction (`truePeakGrDb`), active multi-APO owner arbitration, and `streamFlags` bits 7–10 reporting 64-bit internal DSP (`FLOAT64_DSP`) + active runtime SIMD tier (`SSE2` / `AVX2+FMA` / `AVX512` / `NEON`).
-  - 128 log-spaced frequency bands for L, R, Mid, Side, Peaks L/R, and Pre-FX (`preFxBands`).
-  - Waveform L/R, continuous untriggered stereo ring (`stereoL/R`), 3-band Linkwitz-Riley stereo clouds (`stereoLow/Mid/High`), 3-band + overall phase correlation, and DSP/Viz CPU telemetry.
-- **Zero-Wakeup Sleep**: Minimizing to tray or launching with `--autostart` cancels the 16 ms SHM poll timer and pauses the APO FFT heartbeat (`setUiVisible(false)`).
+  - **Rate-Adaptive Hybrid Multi-Resolution FFT (`Visualizer.cpp`)**: 3-tier asymmetric-Hann (75% rising / 25% falling) FFT engine scaling automatically across `44.1..768 kHz` (`Long` 20–38 Hz sub-bass, `Mid` 55–220 Hz EDM kick, `Fast` ≥320 Hz vocals/transients) at a steady `>= 60 Hz` hop with `>= 50%` overlap, phase-locked `(L+R)` M/S computation, staggered Pre-FX evaluation, and zero real-time heap allocations.
+  - 128 log-spaced frequency bands for L, R, Mid, Side, Peaks L/R, and Pre-FX (`preFxBands`), plus rate-normalized `stereoRingL/R`-triggered `waveformL/R`, 3-band Linkwitz-Riley stereo clouds (`stereoLow/Mid/High`), 3-band + overall phase correlation (`120 ms` TC), and 3-band energy (`25 ms` TC).
+- **VSync Pacing & Zero-Wakeup Sleep**: `ViperState` drives UI telemetry via VSync-locked `SchedulerBinding.scheduleFrameCallback` paced at `12.5 ms` (replacing drifting `16 ms` timers), with zero wakeups when minimized to tray or launched with `--autostart` (`setUiVisible(false)`).
 
 ### 2.3 BulkData v2 & LiveprogConsole (GUI ↔ APO)
 - **BulkData v2**: `Global\ViPER4Windows_BulkData_v2` (**8 MB persistent 4-slot lock-free seqlock SHM** + `Global\ViPER4Windows_BulkDataReady_v2`).
@@ -75,7 +75,7 @@ High-level technical architecture of the 64-bit Windows Audio Processing Object 
 - **`studio_native.cpp` / `.h`**:
   - `v4w/recorder`: Native **WASAPI Loopback 24-bit PCM WAV Recorder** (`AUDCLNT_STREAMFLAGS_LOOPBACK` + silent render companion clock for drift-free silence, `WAVE_FORMAT_PCM` / `WAVE_FORMAT_EXTENSIBLE`, MMCSS `"Audio"` priority, 4 GB RIFF cap, `AUDCLNT_E_DEVICE_INVALIDATED` auto-finalize).
   - `v4w/target_curve`: Native file-picker Target Curve decoder bridge dispatching `dr_libs` analysis on a managed background worker thread and posting results strictly back onto the Win32 UI thread.
-  - Pure Win32 FFI automation for COM APO registration, global hotkeys, and per-app foreground watcher (zero PowerShell/VBS invocations).
+  - Pure Win32 FFI automation for COM APO registration and per-app foreground watcher (zero PowerShell/VBS invocations; Global Win32 Hotkeys retired in v2.1.4).
 - **`target_curve_decoder.cpp` / `.h`**:
   - Streaming WAV / FLAC / MP3 Target Curve analyzer built directly on bundled `dr_wav.h`, `dr_flac.h`, and `dr_mp3.h` (zero `mfplat.dll` dependency; works on Windows N/KN editions), calibrated identically to `Visualizer.cpp` (`4.0 / 4096` Hann FFT + RMS power average + peak-preserving 128-band log mapping).
 
@@ -83,11 +83,12 @@ High-level technical architecture of the 64-bit Windows Audio Processing Object 
 
 ## 4. Desktop UI Shell, Visualizer & Pop-Out Docks
 
-- **1-Column DSP Rack Pages**: Equalizer (3-phase Mastering PEQ + DynamicEQ + ArbEQ), Dynamics & IR, Tone & Bass, Spatial, Liveprog EEL2 IDE (47 bundled scripts), Output & Themes (8 WCAG 2.1 AA Studio/OLED themes), AutoEQ Studio (Hangout.Audio 4-rig + official AutoEq.app), DDCToolbox, Convolver IR Studio, Signal Chain, Signal Gen, Devices, Driver Status (with unified Wired + Wireless Audio Pipeline telemetry).
+- **1-Column DSP Rack Pages**: Equalizer (3-phase Mastering PEQ with 3-layer `RepaintBoundary` zero-rebuild canvas + DynamicEQ + ArbEQ), Dynamics & IR, Tone & Bass, Spatial, Liveprog EEL2 IDE (47 bundled scripts), Output & Themes (**16 WCAG 2.1 AA themes** across 4 families including flat gradient-free `Blood Red`), AutoEQ Studio (Hangout.Audio 4-rig + official AutoEq.app), DDCToolbox, Convolver IR Studio, Signal Chain, Signal Gen, Devices, Driver Status (with unified Wired + Wireless Audio Pipeline telemetry).
 - **12 Visualizer Modes (`widgets/visualizer_bar.dart`, `visualizer_painters.dart`, `modular_meter_bar.dart`, `visualizer_prefs.dart`)**:
-  - **Modular Meter Bar (`vizMode = 13`)**: 5 horizontal multi-panel studio presets (`Slate Mastering`, `Cobalt Dual`, `Midnight Quad`, `Sunset Studio`, `Crimson Ocean`), right-click per-slot panel swapping, shared zero-alloc `MeterIngestController`, and 1-draw-call GPU `SpectrogramTextureController`.
-  - **Studio Strip (`vizMode = 10/11/12`)**: 6-Panel pure-black `#000000` mastering strip with inline sub-mode selector (`6-Panel` / `Tonal` / `M+S`).
-  - **7-Module Metering Suite**: VU (`Flat Architectural VU` & `Cream Analog VU` + Peak/Clip LEDs), Waveform (6 channel views, 3 color modes, Static/Scrolling loop), Spectrogram (`1024..8192` FFT, `Mel/Log/Linear`, `Classic/Sharp/Sharper`, 88-key `A0..C8` Piano Overlay + Frequency Ruler), Spectrum (`FFT / Color Bars / Both`, dual L/R & M/S trace, `dB | Hz | Note + Cents` HUD, WAV/MP3/FLAC Target Curve picker), Stereometer (`Scaled / Linear / Lissajous` + 3-band Correlation Meter), Loudness (`Compact Peak + Badge` & `History Graph` across Momentary/Short-Term LUFS & power-domain Fast/Slow RMS), and Oscilloscope (YIN-CMNDF single-cycle pitch lock).
+  - **Bottom Tab Order**: `Meter Bar`, `Studio Strip`, `Spectrum` first, followed by `Delta Δ`, `Freq Analysis`, `Limiter Scope`, `Stereometer`, `VU`, `Waveform`, `Spectrogram`, `Loudness`, `Oscilloscope`.
+  - **Modular Meter Bar (`vizMode = 13`)**: 5 horizontal multi-panel studio presets (`Slate Mastering`, `Cobalt Dual`, `Midnight Quad`, `Sunset Studio`, `Crimson Ocean`), right-click per-slot panel swapping, shared zero-alloc `MeterIngestController` + unconditionally stable sub-stepped `VuBallisticsSolver`, and 1-draw-call GPU `SpectrogramTextureController` driven via `RepaintSignal` (zero 60 Hz `setState`).
+  - **Studio Strip (`vizMode = 10/11/12`)**: 6-Panel pure-black `#000000` mastering strip with inline sub-mode selector (`6-Panel` / `Tonal` / `M+S`) and asymmetric `35 ms` attack / `110 ms` release tonal balance.
+  - **7-Module Metering Suite**: VU (`Flat Architectural VU` with strictly bounded needle below `20..3` numerals & `Cream Analog VU` + Peak/Clip LEDs + `Aggressive`/`Fast PPM`/`Classic VU` ballistics), Waveform (6 channel views, 3 color modes, Static/Scrolling loop), Spectrogram (`1024..8192` FFT, `Mel/Log/Linear`, `Classic/Sharp/Sharper`, 88-key `A0..C8` Piano Overlay + Frequency Ruler), Spectrum (`FFT / Color Bars / Both`, dual L/R & M/S trace, `132 dB/s` EDM transient release, `dB | Hz | Note + Cents` HUD, WAV/MP3/FLAC Target Curve picker), Stereometer (`Scaled / Linear / Lissajous` broadcast 45°-rotated Audio Goniometer where mono is strictly vertical + 3-band Correlation Meter), Loudness (`Compact Peak + Badge` & `History Graph` across Momentary/Short-Term LUFS & power-domain Fast/Slow RMS), and Oscilloscope (YIN-CMNDF single-cycle pitch lock).
 - **Strictly Separated Always-on-Top Pop-Out Docks (`widgets/popout_dock_shell.dart`)**:
   - **Compact Meter Dock (`780×148`)**: Pure modular scopes (`Meter Bar` default + 10 focused/4-pane scopes), Quick Settings popover, Record and Pause controls.
   - **Studio Strip Dock (`960×156`)**: Dedicated pure-black `#000000` 6-panel horizontal mastering strip with calibrated tonal balance corridors and live Record control.

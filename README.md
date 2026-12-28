@@ -1,4 +1,4 @@
-# ViPER4Windows v2.1.3 (Studio Console Edition)
+# ViPER4Windows v2.1.4 (Studio Console Edition)
 
 <p align="center">
   <strong>System-Wide 64-bit Windows Audio Processing Object (APO) & 64-bit Double-Precision Pro-Audio Mastering DSP Console</strong><br>
@@ -9,7 +9,7 @@
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64%20%2B%20ARM64-0078D4?style=flat-square&logo=windows">
   <img alt="DSP Engine" src="https://img.shields.io/badge/DSP-64--bit%20Float64%20C%2B%2B20%20SIMD-1E293B?style=flat-square&logo=cplusplus">
   <img alt="Desktop UI" src="https://img.shields.io/badge/GUI-Flutter%20Windows-02569B?style=flat-square&logo=flutter">
-  <img alt="Version" src="https://img.shields.io/badge/Release-v2.1.3%20(Build%20261228)-22C55E?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/Release-v2.1.4%20(Build%20261229)-22C55E?style=flat-square">
   <img alt="Hi-Res DAC" src="https://img.shields.io/badge/Hi--Res%20DAC-32--bit%20%2F%20768%20kHz-FF0000?style=flat-square">
 </p>
 
@@ -31,7 +31,7 @@
 | **EEL_VM** | **James Fung (`@james34602`)**, **Cockos Incorporated** *(WDL / EEL2)*, **Nullsoft, Inc.** *(NS-EEL)* | [james34602/EEL_VM](https://github.com/james34602/EEL_VM) | **GPL-2.0** *(Cockos WDL zlib-like notice on `fft.c`)* | Real-time EEL2 virtual machine synced through commit `e914b46` (`SVF*`, `IIRSOS*`, `SineS*`, `LatticeBurgLPC*`, `importBinaryDoubleFromStr`, `importFLTFromStr`) with strict `NSEEL_RAM_ITEMSPERBLOCK` bounds hardening, `ValidateApoEelFunction` file-I/O sandbox, and x64 SEH crash containment inside `ViPER4WindowsAPO.dll` *(offline CLI scripts in `EEL_VM/scripts/` are replaced by 3 real-time `@init`/`@sample` Liveprog scripts: `svfFilter.eel`, `freqShifterLive.eel`, `sosFilterLive.eel`)*. |
 | **libMultivariateOpt** | **James Fung (`@james34602`)** | [james34602/libMultivariateOpt](https://github.com/james34602/libMultivariateOpt) | **MIT** | Trig-free peaking IIR magnitude optimization methodology (`PracticalExamples/PeakingFit/IIROptimizer.c`) inspiring the built-in DDCToolbox & AutoEq curve fitters. |
 | **Open-DSP-Toolbox** | **James Fung (`@james34602`)** | [james34602/Open-DSP-Toolbox](https://github.com/james34602/Open-DSP-Toolbox) | **GPL-3.0** | Reference biquad pole-radius stability verification and Q / octave-bandwidth math. |
-| **equalizerAPO64** & **equalizer-apo-64** | **TheFireKahuna**, **chebum**, **Jonas Thedering** *(EqualizerAPO 1.4.2)*, **Christian Borss** *(libHybridConv)* | [TheFireKahuna/equalizerAPO64](https://github.com/TheFireKahuna/equalizerAPO64) · [chebum/equalizer-apo-64](https://github.com/chebum/equalizer-apo-64) · [EqualizerAPO](https://sourceforge.net/projects/equalizerapo/) | **GPL-2.0-or-later** *(libHybridConv: **LGPL-2.0-or-later**)* | Architectural blueprint for end-to-end 64-bit IEEE-754 `double` internal APO DSP processing (WASAPI 32-bit float boundary conversion -> 64-bit double bus -> 32-bit float output), `/fp:precise` numerical accuracy, runtime-dispatched x64 SSE2 / AVX2+FMA / AVX-512 & native ARM64 NEON (`float64x2_t` + FMA) SIMD kernels, partitioned 64-bit planar FMA convolution with invariant tail-MAC caching, and ParametricEQ `.txt` + numbered vertical rack compatibility *(implemented cleanly from scratch with zero external `libfftw3`/`libsndfile`/`muparserx` DLL dependencies)*. |
+| **equalizerAPO64** & **equalizer-apo-64** | **TheFireKahuna**, **evoeram**, **chebum**, **Jonas Thedering** *(EqualizerAPO 1.4.2)*, **Christian Borss** *(libHybridConv)* | [TheFireKahuna/equalizerAPO64](https://github.com/TheFireKahuna/equalizerAPO64) · [evoeram/equalizerAPO64](https://github.com/evoeram/equalizerAPO64) · [chebum/equalizer-apo-64](https://github.com/chebum/equalizer-apo-64) · [EqualizerAPO](https://sourceforge.net/projects/equalizerapo/) | **GPL-2.0-or-later** *(libHybridConv: **LGPL-2.0-or-later**)* | Architectural blueprint for end-to-end 64-bit IEEE-754 `double` internal APO DSP processing (WASAPI 32-bit float boundary conversion -> 64-bit double bus -> 32-bit float output), `/fp:precise` numerical accuracy, runtime-dispatched x64 SSE2 / AVX2+FMA / AVX-512 & native ARM64 NEON (`float64x2_t` + FMA) SIMD kernels, partitioned 64-bit planar FMA convolution with invariant tail-MAC caching, defensive BiQuad shelf-slope `(0, 12]` / negative-Q validation (`e3d0eaf`), and ParametricEQ `.txt` + numbered vertical rack compatibility *(implemented cleanly from scratch with zero external `libfftw3`/`libsndfile`/`muparserx` DLL dependencies)*. |
 | **SpleeterRT** *(research reference only)* | **James Fung (`@james34602`)** | [james34602/SpleeterRT](https://github.com/james34602/SpleeterRT) | **GPL-3.0** | **Not integrated into `ViPER4WindowsAPO.dll`**: Intel MKL + 4 heavy U-Net neural stem models (>100 MB) and high STFT latency are unsuitable for Windows' real-time `audiodg.exe` APO host. |
 
 ### 2. Embedded C / C++ DSP, Math & Codec Sub-Libraries (`ViPERDSP/`)
@@ -101,8 +101,9 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────┐
 │  ViPER4Windows.exe (Flutter Windows Studio Console + Pure Win32 FFI Automation)  │
-│  • 8 Calibrated Studio Console & Pure-Black #000000 OLED Themes (WCAG 2.1 AA)   │
+│  • 16 Calibrated Studio, Pure OLED Black, Pastel & Mastering Lab Themes (AA)     │
 │  • 12 Visualizer Modes + 5-Preset Modular Meter Bar + 6-Panel Studio Strip      │
+│  • VSync 12.5 ms Frame-Paced Telemetry & Zero-Rebuild 3-Layer EQ Canvas         │
 │  • Native WASAPI Loopback 24-bit WAV Recorder & dr_libs Target Curve Picker     │
 │  • Zero-Wakeup Tray/--autostart Sleep & Offstage TickerMode 60 fps Isolation     │
 │  • Isolate-Backed 10,000+ File Engine + Continuous Virtualized Scrolling         │
@@ -116,8 +117,8 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
               │ Lock-Free Seqlock SHM (IPC)        │ BulkData v2 (8 MB 4-Slot SHM)
               │ • ViPER4Windows_Params (1392 B)    │ • Slot 0: ViPER-DDC (512 KB)
               │ • ViPER4Windows_Stats_v4           │ • Slot 1: Convolver (6 MB)
-              │   (9916 B, 60 fps + Multi-APO      │ • Slot 2: ArbEq FIR (512 KB)
-              │    Active Owner Arbitration)       │ • Slot 3: Liveprog (1 MB)
+              │   (9916 B, Single-Commit 60+ fps   │ • Slot 2: ArbEq FIR (512 KB)
+              │    + Hybrid Multi-Res FFT)         │ • Slot 3: Liveprog (1 MB)
               │ • ViPER4Windows_LiveprogConsole    │
               ▼                                    ▼
 ┌──────────────────────────────────────────────────────────────────────────────────┐
@@ -136,7 +137,14 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 
 ## Key Features
 
-### 0. End-to-End 64-bit IEEE-754 Double-Precision DSP, Universal x64 SIMD, Native ARM64 & Unified Modular Metering (`v2.1.3`)
+### 0. Rate-Adaptive Hybrid Multi-Res FFT, Zero-Rebuild 60+ FPS Visualizers, 16-Theme Suite & 64-bit Float64 SIMD DSP (`v2.1.4`)
+- **Rate-Adaptive Hybrid Multi-Resolution FFT (`v2.1.4`)**: Fixes the 48 kHz vs 192 kHz visualizer latency gap automatically across all Windows sample rates (`44.1..768 kHz`) even when `65536` FFT is selected. Runs a 3-tier asymmetric Hann window (`75%` rising / `25%` falling, `0.00 dB` calibrated) at a steady `>= 60 Hz` hop with `>= 50%` overlap (`Long` 20–38 Hz sub-bass, `Mid` 55–220 Hz EDM kick, `Fast` ≥320 Hz vocals & transients), phase-locked `(L+R)` M/S computation, staggered Pre-FX evaluation, rate-normalized `stereoRing`-triggered waveforms, single atomic `statsWriteSeq` commit per APO callback, and **zero real-time heap allocations**.
+- **VSync-Paced Zero-Rebuild Rendering & EDM Ballistics (`v2.1.4`)**: Replaces drifting `16 ms` timers with VSync-locked `SchedulerBinding.scheduleFrameCallback` (`12.5 ms` pacing, zero idle/tray wakeups), single bulk-copy zero-boxing `Float32List.sublistView` IPC, 3-layer `RepaintBoundary` EQ Canvas (precompiled SOS stages, zero `setState` on hover/FFT), `132 dB/s` EDM transient spectrum release, shared sub-stepped `VuBallisticsSolver` (`Aggressive` / `Fast PPM` / `Classic VU`), `35 ms` Tonal Balance attack, and `RepaintSignal`-driven GPU spectrogram uploads.
+- **Broadcast Stereometer, Bounded Flat VU & Studio Polish (`v2.1.4`)**:
+  - **Stereometer (`Lissajous` mode)**: 45°-rotated broadcast Audio Goniometer (`M` vertical, `S` horizontal) so mono signals sit strictly vertical instead of tilted 45° diagonally.
+  - **Flat Architectural VU**: Needle strictly bounded below `20..3` numerals and above bottom `%` markers across every aspect ratio.
+  - **16 WCAG 2.1 AA Themes & Flat Blood Red**: 4 curated families (`Pro-Audio Console`, `Pure OLED Black`, `Pastel Studio`, `Mastering & Rack Lab`) with a strictly flat gradient-free `#000000` / `#DC0000` / `#FFFFFF` `Blood Red` skin.
+  - **Studio Ergonomics**: Clean bottom visualizer tab order (`Meter Bar`, `Studio Strip`, `Spectrum` first), exact `1%` System Volume arrow-key steps (`divisions: 100`), full `Headphone` / `Speaker` labels everywhere (no `HP`/`SPK` abbreviations), informative `4× TRUE PEAK` DSP tooltip, retired Global Win32 Hotkeys, and defensive EqualizerAPO `.txt` shelf-slope/negative-Q parser validation (`evoeram/equalizerAPO64` `e3d0eaf`).
 - **Full 64-bit `double` Internal Audio Pipeline**: WASAPI 32-bit `float` frames are widened to 64-bit IEEE-754 `double` at APO entry via SIMD, processed across all 30 DSP modules & utilities (Parametric EQ, ViPER-DDC, DynamicEQ, ArbEQ, Convolver, VHE, FET Compressor, 5-Band MBC, Reverberation, Tube/AnalogX, Bass/Clarity, Limiter, etc.) with `-300+ dB` internal quantization headroom (verified `< -160 dBFS` noise floor across extreme `-30 dB -> 10-band high-Q PEQ @ 192 kHz -> +30 dB` gain staging), and narrowed back to 32-bit `float` at WASAPI output.
 - **Universal x64 Runtime SIMD Dispatch + Native ARM64 NEON**:
   - **x64 Universal build** (`ViPER4Windows_Setup_x64.exe` / `ViPER4Windows_Portable_x64.zip`): single binary with full CPUID + OS `XCR0` runtime detection and isolated per-file `/arch:AVX2` + `/GL-` and `/arch:AVX512` + `/GL-` translation units (zero VEX/EVEX instruction leakage into SSE2 code paths). Automatically selects the fastest safe ISA on every CPU with zero risk of choosing the wrong installer.
@@ -153,7 +161,7 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 - **2×2 Mid/Side Linear-Phase FIR EQ**: Zero-RT-allocation 64-bit overlap-add Linear-Phase Parametric EQ with fused `[H_LL, H_LR; H_RL, H_RR]` M/S matrix convolution and off-RT kernel rebuild.
 - **Live Pipeline Telemetry & Honest EEL_VM Scope**: The top header badge (zero duplicate `192k` or status LEDs) and `Driver Status -> Active Audio Pipeline` display real WASAPI PCM rate alongside live `APO DSP Time (ms)`, `Live Output Peak (dBFS)`, and measured `APO Callback Rate (Hz / fr/s)` (zero fake VBR kbps, `0.0px` layout stability, offstage-paused), plus active 64-bit SIMD tier (`FLOAT64_DSP | AVX512` / `AVX2+FMA` / `SSE2` / `NEON`). Note: `Liveprog` user `.eel` scripts continue executing inside the 32-bit float `EEL_VM` (`NSEEL_VM_regvar`) SEH sandbox with clean `double <-> float` boundary conversion and finite-value clamping.
 - **Unified Modular Metering & Per-Visualizer Settings (`v2.1.3`)**: 1–7 simultaneous active meter modules (`Spectrogram`, `Waveform`, `Loudness` with **AES-17 `RMS +3: Fast/Slow`**, `Stereometer` with 5 Unipolar/Bipolar/Lissajous modes + noise-gated `Normalize` + `Guides`, `VU` `Style 1` Flat / `Style 2` Curved Arc + `LRmax`, `Oscilloscope`, `Spectrum` with `FFT`/`Color Bars`/`Both` + real `Tilt` + dynamic `Range`/`Center` + optional `Threshold`/`Thresh Follows Slope` + Target Curve `Offset`/`±Spread`), **14 scientific Color Maps** (zero commercial trademarks), draggable resize dividers, `< ▲ >` reorder/solo pills, interactive zero-`setState` hover crosshairs (`Waveform` `-dB`/`s`, `Spectrum` `dB | Hz | Note ± Cents`, `Spectrogram` `Hz | Note | s`), unified `VisualizerSettingsDrawer` synchronized across Studio, Compact Meter Dock (with upward auto-expand), and Studio Strip Dock, plus Win32 multi-monitor `Reposition ▾` (`Top` / `Bottom` / `Move To Display`).
-- **Studio Ergonomics & Backup (`v2.1.2`)**: Neutral `0.0 dB` gain formatting (no `+0.0 dB`), magnetic center detents & double-click/`0` reset, full keyboard-arrow stepping (`Arrow`, `Shift+Arrow`, `PageUp/PageDown`, `Home/End`) across sliders, knobs, and numeric input dialogs, Hi-Res `32K` FFT tooltip guidance, 100 ms preset-stepping BulkData debounce, non-intrusive missing IR/DDC warnings, **1-Click Full Studio Backup/Restore (`.zip`)**, and **Auto-Remember Profile per Audio Endpoint** (HP/SPK mode + preset + DSP settings).
+- **Studio Ergonomics & Backup (`v2.1.2`)**: Neutral `0.0 dB` gain formatting (no `+0.0 dB`), magnetic center detents & double-click/`0` reset, full keyboard-arrow stepping (`Arrow`, `Shift+Arrow`, `PageUp/PageDown`, `Home/End`) across sliders, knobs, and numeric input dialogs, Hi-Res `32K` FFT tooltip guidance, 100 ms preset-stepping BulkData debounce, non-intrusive missing IR/DDC warnings, **1-Click Full Studio Backup/Restore (`.zip`)**, and **Auto-Remember Profile per Audio Endpoint** (Headphone/Speaker mode + preset + DSP settings).
 
 ### 1. Mastering Equalizer Suite (Zero-Latency / Natural 2× OS / Linear FIR)
 - **3 Selectable Phase Engines**: Classic Minimum-Phase (`0 ms`), **Natural-Phase 2× Oversampled**, and **Linear-Phase 1024-tap Symmetric FIR**.
@@ -191,15 +199,15 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
     - **Waveform**: 6 channel views (`Left / Right`, `Mid / Side`, `Left`, `Right`, `Mid`, `Side`), 3 Color Modes (`Multi-Band`, `Color Map`, `Static`), `Peak History`, variable `Speed`, and `Scrolling` / `Static` loop sweep.
     - **Spectrogram**: `FFT Size` (`1024..8192`), `Mel / Logarithmic / Linear` scales, `Horizontal / Vertical` orientation, perceptual `Tilt`, `Classic / Sharp / Sharper` ridge contrast, frequency-accurate **88-Key Piano Overlay (`A0..C8`)**, Frequency Ruler, and `Scrolling / Static` loop.
     - **Spectrum**: `FFT / Color Bars / Both` (incl. `Ultraviolet Magma` gradient), smoothing, `Left / Right` & `Mid / Side` dual trace, `dB | Hz | Note + Cents` pitch HUD, `1024..65536` FFT scale (`Mel / Logarithmic / Linear`), and native file-picker **WAV / MP3 / FLAC Target Curve** powered by bundled `dr_libs` (zero `mfplat.dll` dependency).
-    - **Stereometer**: `Scaled` fan, `Linear` 45° diamond, and true unrotated Cartesian `Lissajous` (`X=L, Y=R`); `Static / RGB / Multi-Band` 2-pass glow; `Single-Band` & glowing 3-band `Multi-Band` Correlation Meter.
+    - **Stereometer**: `Scaled` fan, `Linear` 45° diamond, and broadcast 45°-rotated `Lissajous` Audio Goniometer (vertical Mono `M`, horizontal Side `S`); `Static / RGB / Multi-Band` 2-pass glow; `Single-Band` & glowing 3-band `Multi-Band` Correlation Meter.
     - **Loudness**: Vertical `Compact Peak + Badge` (calibrated `0/6/12/24/36/50` scale, twin `L|R` Peak bars, tracking LUFS/RMS badge) + `History Graph` across `LUFS: Momentary (0.4s)`, `LUFS: Short-Term (3.0s)`, and true power-domain `RMS: Fast (0.3s)` / `RMS: Slow (1.0s)`.
     - **Oscilloscope**: Pitch-tracked zero-crossing trigger (`Follow Pitch`) with `Multi` & YIN-CMNDF `Single` cycle lock.
   - **WASAPI Loopback 24-bit PCM WAV Recorder**: One-click `● REC` capture of live Windows playback output straight from the Visualizer Bar or either Pop-Out Dock, with live elapsed clock, device-invalidation auto-finalize, and clickable `Open Folder` toast.
-  - Dedicated vertical Stereo Peak/RMS + real-time **Gain Reduction (`GR`)** Master Meter Bridge, strictly separated Pop-Out **Compact Meter Dock** (`780×148`, default `Meter Bar` + 10 individual/4-pane scopes) & **Studio Strip Dock** (`960×156`, pure-black 6-panel mastering strip), Audio Pipeline WASAPI/APO Telemetry (Wired + Bluetooth/Wireless), Global Win32 Hotkeys, Per-App Auto-Profile Switching, and Universal ViPER4Android Preset Auto-Converter.
+  - Dedicated vertical Stereo Peak/RMS + real-time **Gain Reduction (`GR`)** Master Meter Bridge (with exact `1%` System Volume arrow steps), strictly separated Pop-Out **Compact Meter Dock** (`780×148`, default `Meter Bar` + 10 individual/4-pane scopes) & **Studio Strip Dock** (`960×156`, pure-black 6-panel mastering strip), Audio Pipeline WASAPI/APO Telemetry (Wired + Bluetooth/Wireless), Per-App Auto-Profile Switching, and Universal ViPER4Android Preset Auto-Converter.
 - **10,000+ File Async Engine & Zero-Wakeup Idle Architecture**:
   - Background `Isolate.run` directory scanning, V4A deduplication/conversion, and pre-clamped 192 kHz Lanczos-3 IR resampling (zero UI freezes across thousands of Presets, Kernels, DDCs, and Liveprog scripts).
   - **Continuous Virtualized Scrolling** (`ListView.builder` with fixed `itemExtent`, instant search, `Locate #N`, viewport-windowed metadata prefetching, and `0.0px` scroll stability on Next/Prev) across Preset Library, ViPER-DDC, Convolver, DDCToolbox, Convolver Studio, and Liveprog.
-  - True **zero-wakeup tray & `--autostart` sleep** (cancels 16 ms SHM polling timer & APO FFT heartbeat when hidden/minimized), `Float32List` zero-boxing telemetry views, and full offstage `TickerMode` unsubscription across all pages.
+  - True **zero-wakeup tray & `--autostart` sleep** (cancels VSync stats frame callbacks & APO FFT heartbeat when hidden/minimized), zero-copy `Float32List.sublistView` telemetry snapshots, and full offstage `TickerMode` unsubscription across all pages.
 
 ### 5. Hybrid ViPER + JamesDSP Mastering Pipeline
 - 4× True-Peak ISP Limiter + Shaped Dither, True ITU-R BS.1770-4 LUFS Loudness-Matched A/B (`HOLD DRY`), ISO 226 Equal-Loudness Contour, EqualizerAPO / Horizontal 8-Stage Signal-Chain Router, LR4 Bass Mono, 11-Mode Control Room Monitor Strip, Reference Signal Generator, DynamicEQ (8-band), ArbEQ, Convolver, ViPER-DDC, BS2B Crossfeed, Liveprog EEL2 IDE (`EEL_VM` `e914b46` SVF/IIRSOS/SineS/LatticeBurgLPC + SEH containment + file-I/O sandbox + **47 bundled scripts**), ViPER Bass/Clarity, VSE, VHE, Freeverb, FET Compressor, 5-Band MBC, AGC, Quadric Tube Simulator (`12AX7`/`12AU7`/`6N1P`), AnalogX, Cure+, Speaker Opt, and Preset Library with `createdAt`/`updatedAt` timestamps.
@@ -235,10 +243,10 @@ $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
   -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
 & $msbuild "ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj" `
   /p:Configuration=Release /p:Platform=x64 `
-  /p:ViperVersionCode=261228 /p:ViperVersionName=2.1.3 /m /v:minimal
+  /p:ViperVersionCode=261229 /p:ViperVersionName=2.1.4 /m /v:minimal
 # For native Windows on ARM64 APO DLL, use /p:Platform=ARM64 and /DMyArch=arm64 below.
 
-# 2. Analyze, Test (200+ unit & widget tests) & Build Flutter Windows Desktop Release
+# 2. Analyze, Test (272+ unit & widget tests) & Build Flutter Windows Desktop Release
 Set-Location ViPER4Windows
 flutter pub get
 flutter analyze
@@ -247,7 +255,7 @@ flutter build windows --release
 Set-Location ..
 
 # 3. Compile Windows Installer (.exe)
-& "$env:LOCALAPPDATA\Programs\Inno\ISCC.exe" /DMyArch=x64 /DMyAppVersion=2.1.3 "Installer\ViPER4Windows.iss"
+& "$env:LOCALAPPDATA\Programs\Inno\ISCC.exe" /DMyArch=x64 /DMyAppVersion=2.1.4 "Installer\ViPER4Windows.iss"
 # Output: build\installer\ViPER4Windows_Setup_x64.exe
 ```
 
