@@ -54,18 +54,21 @@
   - `0 dBFS` steady tone calibration across `35 Hz / 100 Hz / 1 kHz / 10 kHz`: `0.85..0.97`; Mono `30 Hz` `Mid = 0.9989`, `Side = 0.000000` (both 10 ms standard and 3200-frame deep-buffer multi-hop).
   - Real-time heap allocations inside `Visualizer` (64K + M/S) and `ViPER::process`: **`0`**.
 - **Flutter Static Analysis & Regression Suite:** `flutter analyze` `0` issues; **`272/272` `flutter test` PASS** (`100%` green, including `v214_audit_and_responsiveness_test.dart`, `antislop_audit_test.dart`, `layout_stability_test.dart`, `scroll_stability_test.dart`).
+- **GitHub Actions Multi-Arch CI (`#52394415316`, commit `840342b`):** **2/2 GREEN** (`windows-2025` x64 Universal + `windows-11-arm` Native ARM64 NEON), including elevated live `--autostart` smoke launch with all 6 Flutter/plugin DLLs verified live.
 - **PE & Binary Hygiene:**
-  - `ViPER4WindowsAPO.dll`: Machine `8664` (x64) / `AA64` (ARM64), CFG, CET (x64), `/DEPENDENTLOADFLAG:0x800`, System32-only DLL imports (`AVRT.dll`, `ole32.dll`, `KERNEL32.dll`, `ADVAPI32.dll`), zero VEX/EVEX leakage in baseline SSE2 object.
+  - `ViPER4WindowsAPO.dll`: Machine `8664` (x64) & `AA64` (ARM64 NEON, `1,442,816` B), CFG, CET (x64), `/DEPENDENTLOADFLAG:0x800`, System32-only DLL imports (`AVRT.dll`, `ole32.dll`, `KERNEL32.dll`, `ADVAPI32.dll`), zero VEX/EVEX leakage in baseline SSE2 object.
   - `ViPER4Windows.exe`: Machine `8664`, CFG, CET (x64), `/DEPENDENTLOADFLAG:0xA00`, all 6 side-by-side Flutter/plugin DLLs verified, zero unused `dartjni.dll`.
-  - Binary scan: `BIN_TM_HITS=0`, `BIN_HYG_HITS=0`, Windows Defender `MpCmdRun.exe` `4/4 EXIT=0`.
+  - Binary scan: `BIN_TM_HITS=0`, `BIN_HYG_HITS=0`, Windows Defender `MpCmdRun.exe` `6/6 EXIT=0` (x64 + ARM64).
 
 ---
 
-## Local x64 Release Assets & SHA-256 Checksums
+## Release Assets & SHA-256 Checksums (x64 Universal + Native ARM64)
 
-| Artifact | Size (Bytes) | SHA-256 |
-| :--- | ---: | :--- |
-| `ViPER4Windows_Setup_x64.exe` | `16,801,969` | `dfadc92cda3f60f6dc144b9bf0092644ac8232540e91e4b4019db3cb492cc7c0` |
-| `ViPER4Windows_Portable_x64.zip` | `15,539,568` | `81160e3ec127c4b726762e1340a1025a9b0549149d71e510bc80a98061d72e17` |
-| `ViPER4WindowsAPO.dll` *(x64 Universal)* | `1,806,336` | `37226f88063fbd0a23a59d908b3eaba5fc5883da1bfcfe9e4e3db5f9b8951b8a` |
-| `ViPER4Windows.exe` *(x64 Release)* | `507,904` | `5d39d141c3b9d530fd07decf1f511a3c06dbac935c27b7e9ab4997dba8b0afc1` |
+| Artifact | Arch | Size (Bytes) | SHA-256 |
+| :--- | :--- | ---: | :--- |
+| `ViPER4Windows_Setup_x64.exe` | x64 Universal (AVX-512 / AVX2+FMA / SSE2) | `16,801,969` | `dfadc92cda3f60f6dc144b9bf0092644ac8232540e91e4b4019db3cb492cc7c0` |
+| `ViPER4Windows_Portable_x64.zip` | x64 Universal (APO `PE 8664`) | `15,539,568` | `81160e3ec127c4b726762e1340a1025a9b0549149d71e510bc80a98061d72e17` |
+| `ViPER4Windows_Setup_ARM64.exe` | Native ARM64 (NEON `float64x2_t` + FMA) | `16,954,122` | `9dbc41f78df0ca375dd57596e97ac1447a474c16bb65a148a37e3cfc087e9015` |
+| `ViPER4Windows_Portable_ARM64.zip` | Native ARM64 (APO `PE AA64`) | `15,769,482` | `95038f2fd8f57284522df1d329e72d4b9b5286e06f50d64497dffd5ae5b5c9f2` |
+| `ViPER4WindowsAPO.dll` *(x64)* | x64 Universal | `1,806,336` | `37226f88063fbd0a23a59d908b3eaba5fc5883da1bfcfe9e4e3db5f9b8951b8a` |
+| `ViPER4Windows.exe` *(x64)* | x64 Release | `507,904` | `5d39d141c3b9d530fd07decf1f511a3c06dbac935c27b7e9ab4997dba8b0afc1` |
