@@ -35,6 +35,7 @@
 - **Dual Independent Pre-Release Audits:** Full `security-auditor` and `code-reviewer` audits completed across `apo_registry.cpp`, `ViPER4WindowsAPO`, `apo_registration_service.dart`, `driver_page.dart`, and `ViPER4Windows.iss`; **0 BLOCKER**, all HIGH/MEDIUM/LOW findings resolved and verified by regression tests.
 - **C++ DSP & Real-Time Unit Tests (`verify_simd_dsp.exe`, x64 AVX-512):** `ALL C++ SIMD/DSP/SECURITY/RT TESTS PASSED` (`0` RT allocations in `APOProcess` and `Visualizer`, `0.000e+00` SIMD biquad error, `Current version is 2.1.5 (261230)`).
 - **Flutter Static Analysis & Regression Suite:** `flutter analyze` `0` issues; **`288/288` `flutter test` PASS** (`100%` green, including `v215_bluetooth_apo_test.dart` covering Sony SRS-XB43 idle detection, Alternative A2DP Driver metadata, CompositeFX OEM chains, WCAG 2.2 AA contrast across all 16 themes, and narrow `500px` 150% DPI zero-overflow).
+- **GitHub Actions Multi-Arch CI (`#52414753426`, commit `1855218`):** **2/2 GREEN** (`windows-2025` x64 Universal + `windows-11-arm` Native ARM64 NEON, including elevated `--autostart` smoke launch).
 - **PE & Binary Hygiene (`x64` Verified Local + `ARM64` CI):**
   - `ViPER4WindowsAPO.dll`: `PE 8664` (`x64`) & `PE AA64` (`ARM64` NEON), CFG, CET (x64), `/DEPENDENTLOADFLAG:0x800`, strictly 4 System32 DLL imports (`ADVAPI32.DLL`, `AVRT.DLL`, `KERNEL32.DLL`, `OLE32.DLL`), `0` VEX/EVEX leakage in baseline SSE2 object.
   - `ViPER4Windows.exe`: `PE 8664`, CFG, CET, `/DEPENDENTLOADFLAG:0xA00`, `6/6` side-by-side Flutter/plugin DLLs, `0` `dartjni.dll`.
@@ -48,7 +49,7 @@
 | :--- | :--- | ---: | :--- |
 | `ViPER4Windows_Setup_x64.exe` | x64 Universal (AVX-512 / AVX2+FMA / SSE2) | `16,819,765` | `a3624c5c955596b5f0ae9d68d632379096826a13f337aff264c289428295e697` |
 | `ViPER4Windows_Portable_x64.zip` | x64 Universal (APO `PE 8664`) | `15,445,419` | `29a0e6846fac293a9ffa810d635e42def03c9914438adb00eaf638b4c6ffb72c` |
-| `ViPER4Windows_Setup_ARM64.exe` | Native ARM64 (NEON `float64x2_t` + FMA) | *(synced from CI)* | *(synced from CI)* |
-| `ViPER4Windows_Portable_ARM64.zip` | Native ARM64 (APO `PE AA64`) | *(synced from CI)* | *(synced from CI)* |
+| `ViPER4Windows_Setup_ARM64.exe` | Native ARM64 (NEON `float64x2_t` + FMA) | `16,971,781` | `734a6f2f325b073887670c14383364be9060f122446213eaac5932ed654f6f26` |
+| `ViPER4Windows_Portable_ARM64.zip` | Native ARM64 (APO `PE AA64`) | `15,785,728` | `5fb1f5f68b79894563e17eb43dc17ba16800f22d9c90bbff8c8335c70703389b` |
 | `ViPER4WindowsAPO.dll` *(x64)* | x64 Universal | `1,807,360` | `c23fba36f4b89fb91f7f0397cab34af22d76e4730a29c0654c50be2bf6fdda03` |
 | `ViPER4Windows.exe` *(x64)* | x64 Release | `532,480` | `3df8ea50d93c1582037bc33a76d2a9a593399aa90c0c3e1dec926de2206b9f90` |
