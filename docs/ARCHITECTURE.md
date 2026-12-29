@@ -1,4 +1,4 @@
-# Architecture: ViPER4Windows v2.1.4 (Studio Console Edition)
+# Architecture: ViPER4Windows v2.1.5 (Studio Console Edition)
 
 High-level technical architecture of the 64-bit Windows Audio Processing Object (APO) driver, lock-free shared-memory IPC layer, native Win32/WASAPI desktop bridge, and Flutter Studio Console. For full upstream open-source attribution, see [`../CREDITS.md`](../CREDITS.md).
 
@@ -27,6 +27,7 @@ High-level technical architecture of the 64-bit Windows Audio Processing Object 
               ▼                                                 │              │
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │            ViPER4WindowsAPO.dll (64-bit COM MFX APO in audiodg.exe)          │
+│  • IAudioSystemEffects2::GetEffectsList + APOInitSystemEffects3 (BT A2DP OK) │
 │  • WASAPI 32-bit Float boundary <-> End-to-End 64-bit Double Internal Bus    │
 │  • Runtime-Dispatched SIMD: SSE2 / AVX2+FMA3 / AVX-512 / ARM64 NEON          │
 │  • Self-Contained DoubleFft + PConvDouble (Zero External DLLs, 10ms Swap)    │
@@ -72,6 +73,8 @@ High-level technical architecture of the 64-bit Windows Audio Processing Object 
 
 ## 3. Native Win32 Desktop Layer (`ViPER4Windows/windows/runner/`)
 
+- **`apo_registry.cpp` / `.h`**:
+  - `v4w/apo_registry`: Serialized worker-queue native HKLM `MMDevices\Audio\Render\{GUID}\FxProperties` manager with fail-closed TrustedInstaller ACL merge (including parent `Render\{GUID}` fallback for fresh Bluetooth A2DP endpoints), clean MFX-only single (`,6`) vs OEM-preserving `CompositeFX` (`,14`) chaining, 5 `ksmedia.h` render processing modes (`Default`, `Media`, `Movie`, `Communications`, `Notification`), `PKEY_FX_Association`, `PKEY_ItemNameDisplay`, `Disable_SysFx = 0`, legacy child-APO cleanup, and `ShutdownApoRegistryChannel()` engine-teardown join.
 - **`studio_native.cpp` / `.h`**:
   - `v4w/recorder`: Native **WASAPI Loopback 24-bit PCM WAV Recorder** (`AUDCLNT_STREAMFLAGS_LOOPBACK` + silent render companion clock for drift-free silence, `WAVE_FORMAT_PCM` / `WAVE_FORMAT_EXTENSIBLE`, MMCSS `"Audio"` priority, 4 GB RIFF cap, `AUDCLNT_E_DEVICE_INVALIDATED` auto-finalize).
   - `v4w/target_curve`: Native file-picker Target Curve decoder bridge dispatching `dr_libs` analysis on a managed background worker thread and posting results strictly back onto the Win32 UI thread.

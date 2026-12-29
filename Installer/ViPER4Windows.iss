@@ -1,6 +1,6 @@
 #define MyAppName "ViPER4Windows"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.1.4"
+  #define MyAppVersion "2.1.5"
 #endif
 #ifndef MyArch
   #define MyArch "x64"
@@ -281,43 +281,97 @@ var
   CurVal, OrigVal: String;
 begin
   if RegQueryStringValue(HKLM, FxSubKey, PropName, CurVal) and
-     (CompareText(CurVal, ViperClsid) = 0) then
+     (CompareText(Trim(CurVal), ViperClsid) = 0) then
   begin
     if (BackupName <> '') and
        RegQueryStringValue(HKLM, BackupKey, BackupName, OrigVal) and
-       (OrigVal <> '') then
-      RegWriteStringValue(HKLM, FxSubKey, PropName, OrigVal)
+       (Trim(OrigVal) <> '') and
+       (CompareText(Trim(OrigVal), ViperClsid) <> 0) then
+      RegWriteStringValue(HKLM, FxSubKey, PropName, Trim(OrigVal))
     else
       RegDeleteValue(HKLM, FxSubKey, PropName);
   end;
+end;
+
+function FilterTokensExcludingViper(const RawVal, Delim: String; var FoundViper: Boolean): String;
+var
+  Rem, Token, Cleaned: String;
+  P: Integer;
+begin
+  Cleaned := '';
+  Rem := RawVal;
+  while Rem <> '' do
+  begin
+    P := Pos(Delim, Rem);
+    if P > 0 then
+    begin
+      Token := Copy(Rem, 1, P - 1);
+      Delete(Rem, 1, P);
+    end
+    else
+    begin
+      Token := Rem;
+      Rem := '';
+    end;
+    Token := Trim(Token);
+    if Token <> '' then
+    begin
+      if CompareText(Token, ViperClsid) = 0 then
+        FoundViper := True
+      else if Cleaned <> '' then
+        Cleaned := Cleaned + #0 + Token
+      else
+        Cleaned := Token;
+    end;
+  end;
+  Result := Cleaned;
 end;
 
 procedure RestoreOrDeleteMultiProp(const FxSubKey, PropName, BackupKey, BackupName: String);
 var
-  CurVal, OrigVal: String;
-  HasValue: Boolean;
+  CurVal, OrigVal, Cleaned: String;
+  IsMultiSz, HasValue, FoundViper, IgnoredFlag: Boolean;
 begin
-  HasValue := RegQueryMultiStringValue(HKLM, FxSubKey, PropName, CurVal);
+  IsMultiSz := RegQueryMultiStringValue(HKLM, FxSubKey, PropName, CurVal);
+  HasValue := IsMultiSz;
   if not HasValue then
     HasValue := RegQueryStringValue(HKLM, FxSubKey, PropName, CurVal);
+  if not HasValue then
+    Exit;
 
-  if HasValue and (Pos(Uppercase(ViperClsid), Uppercase(CurVal)) > 0) then
+  FoundViper := False;
+  Cleaned := FilterTokensExcludingViper(CurVal, #0, FoundViper);
+  if not FoundViper then
+    Exit;
+
+  if Cleaned <> '' then
   begin
-    if (BackupName <> '') and
-       RegQueryStringValue(HKLM, BackupKey, BackupName, OrigVal) and
-       (OrigVal <> '') then
-    begin
-      StringChangeEx(OrigVal, '|', #0, True);
-      RegWriteMultiStringValue(HKLM, FxSubKey, PropName, OrigVal);
-    end
+    if IsMultiSz then
+      RegWriteMultiStringValue(HKLM, FxSubKey, PropName, Cleaned)
     else
-      RegDeleteValue(HKLM, FxSubKey, PropName);
+      RegWriteStringValue(HKLM, FxSubKey, PropName, Cleaned);
+    Exit;
   end;
+
+  if (BackupName <> '') and
+     RegQueryStringValue(HKLM, BackupKey, BackupName, OrigVal) and
+     (Trim(OrigVal) <> '') then
+  begin
+    IgnoredFlag := False;
+    Cleaned := FilterTokensExcludingViper(OrigVal, '|', IgnoredFlag);
+    if Cleaned <> '' then
+    begin
+      RegWriteMultiStringValue(HKLM, FxSubKey, PropName, Cleaned);
+      Exit;
+    end;
+  end;
+
+  RegDeleteValue(HKLM, FxSubKey, PropName);
 end;
 
 procedure UnregisterEndpointsNative();
 var
-  RenderRoot, ViperRegPath, EpId, FxSubKey: String;
+  RenderRoot, ViperRegPath, EpId, FxSubKey, TitleVal: String;
   Endpoints: TArrayOfString;
   I: Integer;
 begin
@@ -332,12 +386,18 @@ begin
       FxSubKey := RenderRoot + '\' + EpId + '\FxProperties';
       if RegKeyExists(HKLM, FxSubKey) then
       begin
+        RestoreOrDeleteStringProp(FxSubKey, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1', ViperRegPath, '');
+        RestoreOrDeleteStringProp(FxSubKey, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},2', ViperRegPath, '');
         RestoreOrDeleteStringProp(FxSubKey, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5', ViperRegPath, 'OrigSFX_' + EpId);
         RestoreOrDeleteStringProp(FxSubKey, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6', ViperRegPath, 'OrigMFX_' + EpId);
         RestoreOrDeleteMultiProp(FxSubKey, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13', ViperRegPath, '');
         RestoreOrDeleteMultiProp(FxSubKey, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14', ViperRegPath, 'OrigCompMFX_' + EpId);
-        RestoreOrDeleteMultiProp(FxSubKey, '{d3993a3f-99c2-4402-b5ec-a92a0367664b},6', ViperRegPath, 'OrigSFXNew_' + EpId);
-        RestoreOrDeleteMultiProp(FxSubKey, '{d3993a3f-99c2-4402-b5ec-a92a0367664b},7', ViperRegPath, 'OrigMFXNew_' + EpId);
+        RestoreOrDeleteMultiProp(FxSubKey, '{d3993a3f-99c2-4402-b5ec-a92a0367664b},5', ViperRegPath, '');
+        RestoreOrDeleteMultiProp(FxSubKey, '{d3993a3f-99c2-4402-b5ec-a92a0367664b},6', ViperRegPath, '');
+        RestoreOrDeleteMultiProp(FxSubKey, '{d3993a3f-99c2-4402-b5ec-a92a0367664b},7', ViperRegPath, '');
+        if RegQueryStringValue(HKLM, FxSubKey, '{b725f130-47ef-101a-a5f1-02608c9eebac},10', TitleVal) and
+           (CompareText(Trim(TitleVal), 'ViPER4Windows') = 0) then
+          RegDeleteValue(HKLM, FxSubKey, '{b725f130-47ef-101a-a5f1-02608c9eebac},10');
       end;
     end;
   end;

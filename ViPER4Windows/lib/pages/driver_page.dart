@@ -18,14 +18,16 @@ import 'package:viper4windows/widgets/wired_status_card.dart';
 final _log = AppLogger('DriverPage');
 
 class DriverPage extends StatefulWidget {
-  const DriverPage({super.key});
+  final ApoRegistrationService? registrationService;
+
+  const DriverPage({super.key, this.registrationService});
 
   @override
   State<DriverPage> createState() => _DriverPageState();
 }
 
 class _DriverPageState extends State<DriverPage> {
-  final ApoRegistrationService _registration = ApoRegistrationService();
+  late final ApoRegistrationService _registration;
   List<ApoEndpointInfo> _endpoints = [];
   String? _endpointsError;
   bool _loading = false;
@@ -39,9 +41,13 @@ class _DriverPageState extends State<DriverPage> {
   @override
   void initState() {
     super.initState();
+    _registration = widget.registrationService ?? ApoRegistrationService();
     FileLogger.shared.addListener(_onGuiLogChanged);
-    if (!context.read<ViperState>().isHeadlessTestMode) {
+    if (widget.registrationService != null ||
+        !context.read<ViperState>().isHeadlessTestMode) {
       _refreshEndpoints();
+    }
+    if (!context.read<ViperState>().isHeadlessTestMode) {
       _checkStartAtBoot();
       _refreshApoLog();
     }
@@ -141,14 +147,28 @@ class _DriverPageState extends State<DriverPage> {
     setState(() => _loading = true);
     try {
       final ok = await action();
+      final restartOk = _registration.lastAudioRestartSucceeded;
       await _refreshEndpoints();
       if (mounted) {
+        final String barTitle;
+        final InfoBarSeverity severity;
+        if (!ok) {
+          barTitle = failureMessage;
+          severity = InfoBarSeverity.error;
+        } else if (!restartOk) {
+          barTitle =
+              'Registration saved, but Windows Audio service could not restart automatically. Reboot or restart Windows Audio to apply.';
+          severity = InfoBarSeverity.warning;
+        } else {
+          barTitle = successMessage;
+          severity = InfoBarSeverity.success;
+        }
         displayInfoBar(
           context,
           builder: (ctx, close) {
             return InfoBar(
-              title: Text(ok ? successMessage : failureMessage),
-              severity: ok ? InfoBarSeverity.success : InfoBarSeverity.error,
+              title: Text(barTitle),
+              severity: severity,
               action: IconButton(
                 icon: const Icon(FluentIcons.clear),
                 onPressed: close,
@@ -253,16 +273,16 @@ class _DriverPageState extends State<DriverPage> {
             l.driver,
             state.apoConnected ? l.installed : l.notFound,
             dotColor: state.apoConnected
-                ? const Color(0xFF00E676)
-                : const Color(0xFFFF5252),
+                ? AppColors.meterGreen
+                : AppColors.meterRed,
           ),
           const Divider(),
           _statusRow(
             l.streaming,
             state.apoProcessing ? l.active : l.inactive,
             dotColor: state.apoProcessing
-                ? const Color(0xFF00E676)
-                : const Color(0xFFFFD740),
+                ? AppColors.meterGreen
+                : AppColors.meterAmber,
           ),
           const Divider(),
           _statusRow(
@@ -274,7 +294,7 @@ class _DriverPageState extends State<DriverPage> {
             l.masterEnable,
             state.masterEnabled ? l.on : l.off,
             dotColor: state.masterEnabled
-                ? const Color(0xFF00E676)
+                ? AppColors.meterGreen
                 : AppColors.disabledText,
           ),
           const Divider(),
@@ -326,7 +346,15 @@ class _DriverPageState extends State<DriverPage> {
             ],
           ),
           const SizedBox(height: 12),
-          if (_endpointsError != null && !_loading)
+          if (_loading && _endpoints.isEmpty)
+            Text(
+              'Scanning active Windows audio endpoints...',
+              style: TextStyle(
+                fontSize: 12,
+                color: AppColors.subtitleText,
+              ),
+            )
+          else if (_endpointsError != null && !_loading)
             Row(
               children: [
                 Icon(FluentIcons.error_badge, size: 14, color: AppColors.danger),
@@ -346,66 +374,194 @@ class _DriverPageState extends State<DriverPage> {
             )
           else if (_endpoints.isEmpty && !_loading)
             Text(
-              '${l.noEndpointsFound} Connect an output device and click Refresh.',
+              '${l.noEndpointsFound} Connect an output device (wired or Bluetooth Stereo) and click Refresh.',
               style: TextStyle(
                 fontSize: 12,
                 color: AppColors.subtitleText,
               ),
             ),
-          ..._endpoints.map(
-            (ep) => Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: ep.registered
-                          ? AppColors.meterGreen
-                          : AppColors.meterRed,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          ep.name,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            color: AppColors.enabledText,
-                          ),
-                        ),
-                        Text(
-                          ep.registered ? l.viperRegistered : l.notRegistered,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: ep.registered
-                                ? AppColors.success
-                                : AppColors.subtitleText,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Button(
-                    onPressed: _loading
-                        ? null
-                        : () => ep.registered
-                              ? _unregisterSingle(ep.id)
-                              : _registerSingle(ep.id),
-                    child: Text(ep.registered ? l.unregister : l.register),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          ..._endpoints.map((ep) => _buildEndpointRow(ep, l)),
         ],
       ),
+    );
+  }
+
+  Widget _buildEndpointRow(ApoEndpointInfo ep, S l) {
+    final Color dotColor = ep.needsRepair
+        ? AppColors.meterAmber
+        : (ep.registered ? AppColors.meterGreen : AppColors.meterRed);
+
+    final String statusText;
+    final Color statusColor;
+    if (ep.needsRepair) {
+      statusText =
+          'Needs repair: ${ep.repairReason ?? 'Incomplete APO registration'}';
+      statusColor = AppColors.warning;
+    } else if (ep.registered) {
+      statusText = ep.isHandsFree
+          ? '${l.viperRegistered} (Hands-Free voice profile: register Stereo for music)'
+          : l.viperRegistered;
+      statusColor = ep.isHandsFree ? AppColors.warning : AppColors.success;
+    } else if (ep.isHandsFree) {
+      statusText =
+          '${l.notRegistered} (Hands-Free call profile: use Stereo endpoint for music)';
+      statusColor = AppColors.subtitleText;
+    } else if (ep.enhancementsDisabled) {
+      statusText =
+          '${l.notRegistered} (Windows Audio Enhancements OFF; Register enables it)';
+      statusColor = AppColors.subtitleText;
+    } else {
+      statusText = l.notRegistered;
+      statusColor = AppColors.subtitleText;
+    }
+
+    Widget buildActions() {
+      if (ep.needsRepair) {
+        return Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            FilledButton(
+              onPressed: _loading ? null : () => _registerSingle(ep.id),
+              child: const Text('Repair'),
+            ),
+            Button(
+              onPressed: _loading ? null : () => _unregisterSingle(ep.id),
+              child: Text(l.unregister),
+            ),
+          ],
+        );
+      }
+      return Button(
+        onPressed: _loading
+            ? null
+            : () => ep.registered
+                  ? _unregisterSingle(ep.id)
+                  : _registerSingle(ep.id),
+        child: Text(ep.registered ? l.unregister : l.register),
+      );
+    }
+
+    final statusWidget = Text(
+      statusText,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 11,
+        color: statusColor,
+      ),
+    );
+
+    final infoColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 3,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              ep.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: AppColors.enabledText,
+              ),
+            ),
+            if (ep.isBluetooth)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: 1.5,
+                ),
+                decoration: BoxDecoration(
+                  color: (ep.isHandsFree
+                          ? AppColors.warning
+                          : AppColors.accentText)
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(2.5),
+                  border: Border.all(
+                    color: (ep.isHandsFree
+                            ? AppColors.warning
+                            : AppColors.accentText)
+                        .withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Text(
+                  ep.isHandsFree ? 'BT HANDS-FREE' : 'BLUETOOTH',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: ep.isHandsFree
+                        ? AppColors.warning
+                        : AppColors.accentText,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 1.5),
+        if (ep.needsRepair)
+          Tooltip(message: statusText, child: statusWidget)
+        else
+          statusWidget,
+      ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 560;
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 5),
+          child: compact
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: dotColor,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(child: infoColumn),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 18),
+                      child: buildActions(),
+                    ),
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: dotColor,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(child: infoColumn),
+                    const SizedBox(width: 8),
+                    buildActions(),
+                  ],
+                ),
+        );
+      },
     );
   }
 

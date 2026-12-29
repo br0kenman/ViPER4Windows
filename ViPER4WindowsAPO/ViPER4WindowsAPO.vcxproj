@@ -25,8 +25,8 @@
     <RootNamespace>ViPER4WindowsAPO</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
     <Keyword>Win32Proj</Keyword>
-    <ViperVersionCode Condition="'$(ViperVersionCode)'==''">261229</ViperVersionCode>
-    <ViperVersionName Condition="'$(ViperVersionName)'==''">2.1.4</ViperVersionName>
+    <ViperVersionCode Condition="'$(ViperVersionCode)'==''">261230</ViperVersionCode>
+    <ViperVersionName Condition="'$(ViperVersionName)'==''">2.1.5</ViperVersionName>
   </PropertyGroup>
 
   <!-- Fallback for .NET MSBuild editors when VCTargetsPath is unset; Visual Studio / MSBuild.exe pre-populates VCTargetsPath. -->

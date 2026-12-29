@@ -6,6 +6,7 @@
 #include <time.h>
 #include <atomic>
 
+#include "apo_registry.h"
 #include "flutter_window.h"
 #include "studio_native.h"
 #include "utils.h"
@@ -136,7 +137,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   // windowManager.destroy() exits via PostQuitMessage(0) without WM_DESTROY;
-  // stop/join WASAPI recorder and target-curve workers before CoUninitialize().
+  // stop/join APO registry, WASAPI recorder, and target-curve workers cleanly.
+  ShutdownApoRegistryChannel();
   ShutdownStudioNativeChannels(window.GetHandle());
 
   ::CoUninitialize();

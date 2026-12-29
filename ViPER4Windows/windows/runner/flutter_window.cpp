@@ -11,6 +11,7 @@ FlutterWindow::FlutterWindow(const flutter::DartProject &project)
 
 FlutterWindow::~FlutterWindow() {
   destroying_ = true;
+  ShutdownApoRegistryChannel();
   ShutdownStudioNativeChannels(GetHandle());
 }
 
@@ -51,6 +52,7 @@ bool FlutterWindow::OnCreate()
 void FlutterWindow::OnDestroy()
 {
   destroying_ = true;
+  ShutdownApoRegistryChannel();
   ShutdownStudioNativeChannels(GetHandle());
   // Detach pointer BEFORE destruction so re-entrant Win32 messages pumped
   // while destroying the child FlutterView HWND see flutter_controller_ == null
@@ -71,6 +73,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     destroying_ = true;
     if (message == WM_DESTROY)
     {
+      ShutdownApoRegistryChannel();
       ShutdownStudioNativeChannels(hwnd);
     }
     return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
@@ -79,6 +82,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == WM_ENDSESSION && wparam != FALSE)
   {
     destroying_ = true;
+    ShutdownApoRegistryChannel();
     ShutdownStudioNativeChannels(hwnd);
     return 0;
   }

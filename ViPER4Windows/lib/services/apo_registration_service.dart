@@ -2,6 +2,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:win32/win32.dart';
@@ -10,11 +11,21 @@ class ApoEndpointInfo {
   final String id;
   final String name;
   final bool registered;
+  final bool needsRepair;
+  final bool enhancementsDisabled;
+  final bool isBluetooth;
+  final bool isHandsFree;
+  final String? repairReason;
 
-  ApoEndpointInfo({
+  const ApoEndpointInfo({
     required this.id,
     required this.name,
     required this.registered,
+    this.needsRepair = false,
+    this.enhancementsDisabled = false,
+    this.isBluetooth = false,
+    this.isHandsFree = false,
+    this.repairReason,
   });
 }
 
@@ -30,6 +41,13 @@ class ApoRegistrationService {
   static const _nativeChannel = MethodChannel('v4w/apo_registry');
   static const String viperClsid = '{B5A2C3D4-E6F7-4A8B-9C0D-1E2F3A4B5C6D}';
   static const String _apoInterface0 = '{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}';
+  static const String modeDefault = '{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}';
+  static const String modeMedia = '{4780004E-7133-41D8-8C74-660DADD2C0EE}';
+  static const String modeMovie = '{B26FEB0D-EC94-477C-9494-D1AB8E753F6E}';
+  static const String modeCommunications =
+      '{98951333-B9CD-48B1-A0A3-FF40682D73F7}';
+  static const String modeNotification =
+      '{9CF2A70B-F377-403B-BD6B-360863E0355C}';
   static const String _renderSubKey =
       r'SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render';
   static const String _runSubKey =
@@ -89,15 +107,24 @@ class ApoRegistrationService {
       final hKey = phk.value;
       try {
         final rc1 = RegQueryValueEx(hKey, valNamePtr, nullptr, typePtr, nullptr, sizePtr);
-        if (rc1 != ERROR_SUCCESS || sizePtr.value == 0) return null;
+        if (rc1 != ERROR_SUCCESS || sizePtr.value == 0 || sizePtr.value > 65536) {
+          return null;
+        }
         if (typePtr.value != REG_SZ && typePtr.value != REG_EXPAND_SZ) return null;
         final allocBytes = sizePtr.value + 4;
         final buf = calloc<Uint8>(allocBytes);
         try {
-          sizePtr.value = allocBytes;
+          sizePtr.value = allocBytes - 2; // preserve guaranteed trailing UTF-16 NUL
           final rc2 = RegQueryValueEx(hKey, valNamePtr, nullptr, typePtr, buf, sizePtr);
           if (rc2 != ERROR_SUCCESS) return null;
-          return buf.cast<Utf16>().toDartString();
+          if (typePtr.value != REG_SZ && typePtr.value != REG_EXPAND_SZ) return null;
+          final units = buf.cast<Uint16>();
+          final maxUnits = sizePtr.value ~/ 2;
+          int len = 0;
+          while (len < maxUnits && units[len] != 0) {
+            len++;
+          }
+          return buf.cast<Utf16>().toDartString(length: len);
         } finally {
           calloc.free(buf);
         }
@@ -128,20 +155,32 @@ class ApoRegistrationService {
       final hKey = phk.value;
       try {
         final rc1 = RegQueryValueEx(hKey, valNamePtr, nullptr, typePtr, nullptr, sizePtr);
-        if (rc1 != ERROR_SUCCESS || sizePtr.value == 0) return const [];
+        if (rc1 != ERROR_SUCCESS || sizePtr.value == 0 || sizePtr.value > 65536) {
+          return const [];
+        }
+        if (typePtr.value != REG_SZ &&
+            typePtr.value != REG_EXPAND_SZ &&
+            typePtr.value != REG_MULTI_SZ) {
+          return const [];
+        }
         final allocBytes = sizePtr.value + 4;
         final buf = calloc<Uint8>(allocBytes);
         try {
-          sizePtr.value = allocBytes;
+          sizePtr.value = allocBytes - 2; // preserve guaranteed trailing UTF-16 NUL
           final rc2 = RegQueryValueEx(hKey, valNamePtr, nullptr, typePtr, buf, sizePtr);
           if (rc2 != ERROR_SUCCESS) return const [];
+          final units = buf.cast<Uint16>();
+          final maxUnits = sizePtr.value ~/ 2;
           if (typePtr.value == REG_SZ || typePtr.value == REG_EXPAND_SZ) {
-            final s = buf.cast<Utf16>().toDartString();
+            int len = 0;
+            while (len < maxUnits && units[len] != 0) {
+              len++;
+            }
+            if (len == 0) return const [];
+            final s = buf.cast<Utf16>().toDartString(length: len);
             return s.isEmpty ? const [] : [s];
           }
           if (typePtr.value == REG_MULTI_SZ) {
-            final units = buf.cast<Uint16>();
-            final maxUnits = sizePtr.value ~/ 2;
             final out = <String>[];
             int start = 0;
             for (int i = 0; i < maxUnits; i++) {
@@ -369,24 +408,140 @@ class ApoRegistrationService {
     }
   }
 
-  Future<void> ensureProtectedAudioDGDisabled() async {
+  static const String _guidNull = '{00000000-0000-0000-0000-000000000000}';
+  static final RegExp _bracedGuidRe = RegExp(
+    r'^\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}$',
+  );
+  static final RegExp _handsFreeNameRe = RegExp(
+    r'hands-free|\bag audio\b|\bhfp\b',
+    caseSensitive: false,
+  );
+
+  /// Whether the most recent `Audiosrv` restart succeeded (inspected by UI to
+  /// warn the user when registry changes succeeded but a manual reboot is needed).
+  bool lastAudioRestartSucceeded = true;
+
+  Future<bool> ensureProtectedAudioDGDisabled() async {
     try {
       const audioKey = r'SOFTWARE\Microsoft\Windows\CurrentVersion\Audio';
       final cur = _readDword(HKEY_LOCAL_MACHINE, audioKey, 'DisableProtectedAudioDG');
-      if (cur != 1) {
-        if (_writeDword(HKEY_LOCAL_MACHINE, audioKey, 'DisableProtectedAudioDG', 1)) {
-          _log.info('DisableProtectedAudioDG was reset, re-applied via Win32');
-        }
+      if (cur == 1) return true;
+      if (_writeDword(HKEY_LOCAL_MACHINE, audioKey, 'DisableProtectedAudioDG', 1)) {
+        _log.info('DisableProtectedAudioDG was reset, re-applied via Win32');
+        return true;
       }
+      _log.warning('Failed to write DisableProtectedAudioDG via Win32');
+      return false;
     } catch (e) {
-      _log.warning('ensureProtectedAudioDGDisabled skipped: $e');
+      _log.warning('ensureProtectedAudioDGDisabled failed: $e');
+      return false;
     }
+  }
+
+  /// Evaluates Windows `FxProperties` health for an active audio render
+  /// endpoint without touching the live registry (deterministic for unit tests).
+  @visibleForTesting
+  static ApoEndpointInfo evaluateEndpointHealth({
+    required String id,
+    required String name,
+    String? enumerator,
+    String? hardwareInstance,
+    List<String> clsidLfx = const [],
+    List<String> clsidGfx = const [],
+    List<String> clsidSfx = const [],
+    List<String> clsidMfx = const [],
+    List<String> clsidCompositeSfx = const [],
+    List<String> clsidCompositeMfx = const [],
+    List<String> modesSfx = const [],
+    List<String> modesMfx = const [],
+    List<String> modesEfx = const [],
+    String? fxAssociation,
+    int? disableSysFx,
+  }) {
+    final targetLower = viperClsid.toLowerCase();
+    final nullLower = _guidNull.toLowerCase();
+    bool hasViper(List<String> list) =>
+        list.any((v) => v.trim().toLowerCase() == targetLower);
+    bool hasNullGuid(List<String> list) =>
+        list.any((v) => v.trim().toLowerCase() == nullLower);
+    bool hasNonEmpty(List<String> list) =>
+        list.any((v) => v.trim().isNotEmpty);
+
+    final enumUpper = (enumerator ?? '').toUpperCase();
+    final hwUpper = (hardwareInstance ?? '').toUpperCase();
+    final nameLower = name.toLowerCase();
+
+    final isHandsFree = _handsFreeNameRe.hasMatch(name) ||
+        enumUpper.contains('BTHHFENUM') ||
+        hwUpper.contains('BTHHFENUM');
+    final isBluetooth = isHandsFree ||
+        enumUpper.startsWith('BTH') ||
+        enumUpper.contains('BLUETOOTH') ||
+        hwUpper.contains('BTHENUM') ||
+        hwUpper.contains('BTHLE') ||
+        hwUpper.contains('BLUETOOTH') ||
+        nameLower.contains('bluetooth') ||
+        nameLower.contains('a2dp');
+
+    final hasMfxSingle = hasViper(clsidMfx);
+    final hasMfxComp = hasViper(clsidCompositeMfx);
+    final hasSfx = hasViper(clsidSfx) || hasViper(clsidCompositeSfx);
+    final hasLegacy = hasViper(clsidLfx) || hasViper(clsidGfx);
+    final hasCorruptedModeSlot =
+        hasViper(modesSfx) || hasViper(modesMfx) || hasViper(modesEfx);
+
+    final registered =
+        hasMfxSingle || hasMfxComp || hasSfx || hasLegacy || hasCorruptedModeSlot;
+    final enhancementsDisabled = disableSysFx != null && disableSysFx != 0;
+
+    final issues = <String>[];
+    if (registered) {
+      if (hasCorruptedModeSlot) {
+        issues.add('Corrupted processing mode slot');
+      }
+      if (!(hasMfxSingle || hasMfxComp)) {
+        issues.add('Missing MFX slot');
+      } else if (hasNonEmpty(clsidMfx) && hasNonEmpty(clsidCompositeMfx)) {
+        issues.add('Conflicting single and composite MFX slots');
+      }
+      if (hasNullGuid(clsidCompositeMfx) || hasNullGuid(clsidMfx)) {
+        issues.add('Invalid null CLSID in MFX chain');
+      }
+      if (hasSfx || hasLegacy) {
+        issues.add('Legacy duplicate SFX/MFX slots');
+      }
+      final modeSet = {
+        for (final m in modesMfx) m.trim().toLowerCase(),
+      };
+      final hasDefaultMode = modeSet.contains(modeDefault.toLowerCase());
+      final hasMediaMode = modeSet.contains(modeMedia.toLowerCase());
+      if (!hasDefaultMode || !hasMediaMode) {
+        issues.add('Missing streaming processing modes');
+      }
+      final trimmedAssoc = (fxAssociation ?? '').trim();
+      if (!_bracedGuidRe.hasMatch(trimmedAssoc)) {
+        issues.add('Missing FX association');
+      }
+      if (enhancementsDisabled) {
+        issues.add('Windows Audio Enhancements OFF');
+      }
+    }
+
+    return ApoEndpointInfo(
+      id: id,
+      name: name,
+      registered: registered,
+      needsRepair: issues.isNotEmpty,
+      enhancementsDisabled: enhancementsDisabled,
+      isBluetooth: isBluetooth,
+      isHandsFree: isHandsFree,
+      repairReason: issues.isEmpty ? null : issues.join('; '),
+    );
   }
 
   Future<List<ApoEndpointInfo>> listRenderEndpoints() async {
     try {
       final guids = _enumSubKeys(HKEY_LOCAL_MACHINE, _renderSubKey);
-      final targetLower = viperClsid.toLowerCase();
       final out = <ApoEndpointInfo>[];
 
       for (final guid in guids) {
@@ -405,6 +560,16 @@ class ApoRegistrationService {
           propKey,
           '{b3f8fa53-0004-438e-9003-51a46e139bfc},6',
         );
+        final enumerator = _readString(
+          HKEY_LOCAL_MACHINE,
+          propKey,
+          '{a45c254e-df1c-4efd-8020-67d146a850e0},24',
+        );
+        final hardwareInstance = _readString(
+          HKEY_LOCAL_MACHINE,
+          propKey,
+          '{b3f8fa53-0004-438e-9003-51a46e139bfc},2',
+        );
         final String displayName;
         if (epName != null && epName.isNotEmpty && ifaceName != null && ifaceName.isNotEmpty) {
           displayName = '$epName ($ifaceName)';
@@ -417,23 +582,69 @@ class ApoRegistrationService {
         }
 
         final fxKey = '$epKey\\FxProperties';
-        bool registered = false;
-        const propNames = [
-          '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5',
-          '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6',
-          '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13',
-          '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14',
-          '{d3993a3f-99c2-4402-b5ec-a92a0367664b},6',
-          '{d3993a3f-99c2-4402-b5ec-a92a0367664b},7',
-        ];
-        for (final pn in propNames) {
-          final vals = _readStringOrMultiSz(HKEY_LOCAL_MACHINE, fxKey, pn);
-          if (vals.any((v) => v.trim().toLowerCase() == targetLower)) {
-            registered = true;
-            break;
-          }
-        }
-        out.add(ApoEndpointInfo(id: guid, name: displayName, registered: registered));
+        out.add(
+          evaluateEndpointHealth(
+            id: guid,
+            name: displayName,
+            enumerator: enumerator,
+            hardwareInstance: hardwareInstance,
+            clsidLfx: _readStringOrMultiSz(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1',
+            ),
+            clsidGfx: _readStringOrMultiSz(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},2',
+            ),
+            clsidSfx: _readStringOrMultiSz(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5',
+            ),
+            clsidMfx: _readStringOrMultiSz(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6',
+            ),
+            clsidCompositeSfx: _readStringOrMultiSz(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13',
+            ),
+            clsidCompositeMfx: _readStringOrMultiSz(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14',
+            ),
+            modesSfx: _readStringOrMultiSz(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{d3993a3f-99c2-4402-b5ec-a92a0367664b},5',
+            ),
+            modesMfx: _readStringOrMultiSz(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{d3993a3f-99c2-4402-b5ec-a92a0367664b},6',
+            ),
+            modesEfx: _readStringOrMultiSz(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{d3993a3f-99c2-4402-b5ec-a92a0367664b},7',
+            ),
+            fxAssociation: _readString(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},0',
+            ),
+            disableSysFx: _readDword(
+              HKEY_LOCAL_MACHINE,
+              fxKey,
+              '{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5',
+            ),
+          ),
+        );
       }
       return out;
     } catch (e) {
@@ -442,45 +653,85 @@ class ApoRegistrationService {
     }
   }
 
+  Future<bool> _ensureApoMetadataRegistered() async {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final adjacentDll = '$exeDir\\ViPER4WindowsAPO.dll';
+    const clsidKey = r'SOFTWARE\Classes\CLSID\' + viperClsid;
+
+    String? resolvedDllPath;
+    if (File(adjacentDll).existsSync()) {
+      resolvedDllPath = adjacentDll;
+    } else {
+      // Preserve an existing valid InprocServer32 DLL path instead of
+      // overwriting it with a missing path beside a dev/custom executable.
+      final existing = _readString(
+        HKEY_LOCAL_MACHINE,
+        '$clsidKey\\InprocServer32',
+        '',
+      );
+      if (existing != null &&
+          existing.trim().isNotEmpty &&
+          File(existing.trim()).existsSync()) {
+        resolvedDllPath = existing.trim();
+      }
+    }
+    if (resolvedDllPath == null) {
+      _log.error('ViPER4WindowsAPO.dll not found beside executable or in CLSID registry');
+      return false;
+    }
+
+    final installDir = File(resolvedDllPath).parent.path;
+    const aeKey = r'SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\' + viperClsid;
+    const sysApoKey =
+        r'SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioProcessingObjects\' +
+            viperClsid;
+
+    final writesOk =
+        _writeString(HKEY_LOCAL_MACHINE, r'SOFTWARE\ViPER4Windows', 'InstallDir', installDir) &&
+        _writeString(HKEY_LOCAL_MACHINE, aeKey, 'FriendlyName', 'ViPER4Windows Audio Effect') &&
+        _writeString(HKEY_LOCAL_MACHINE, aeKey, 'Copyright', 'ViPER4Windows') &&
+        _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MajorVersion', 1) &&
+        _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MinorVersion', 0) &&
+        _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'Flags', 15) &&
+        _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MinInputConnections', 1) &&
+        _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MaxInputConnections', 1) &&
+        _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MinOutputConnections', 1) &&
+        _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MaxOutputConnections', 1) &&
+        _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MaxInstances', 0xFFFFFFFF) &&
+        _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'NumAPOInterfaces', 1) &&
+        _writeString(HKEY_LOCAL_MACHINE, aeKey, 'APOInterface0', _apoInterface0) &&
+        _writeDword(HKEY_LOCAL_MACHINE, sysApoKey, 'Flags', 15) &&
+        _writeString(HKEY_LOCAL_MACHINE, clsidKey, '', 'ViPER4Windows MFX') &&
+        _writeString(HKEY_LOCAL_MACHINE, '$clsidKey\\InprocServer32', '', resolvedDllPath) &&
+        _writeString(HKEY_LOCAL_MACHINE, '$clsidKey\\InprocServer32', 'ThreadingModel', 'Both');
+
+    if (!writesOk) {
+      _log.error('Failed to write APO COM / AudioEngine metadata to HKLM (elevation required)');
+      return false;
+    }
+    return await ensureProtectedAudioDGDisabled();
+  }
+
   Future<bool> registerOnAllEndpoints() async {
     _log.info('Registering APO metadata & all active endpoints via Win32');
-    final dllPath = '${File(Platform.resolvedExecutable).parent.path}\\ViPER4WindowsAPO.dll';
-
-    // Write APO COM & AudioEngine metadata natively (includes Audio\AudioProcessingObjects for Portable builds)
-    _writeString(HKEY_LOCAL_MACHINE, r'SOFTWARE\ViPER4Windows', 'InstallDir', File(Platform.resolvedExecutable).parent.path);
-
-    const aeKey = r'SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\' + viperClsid;
-    _writeString(HKEY_LOCAL_MACHINE, aeKey, 'FriendlyName', 'ViPER4Windows Audio Effect');
-    _writeString(HKEY_LOCAL_MACHINE, aeKey, 'Copyright', 'ViPER4Windows');
-    _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MajorVersion', 1);
-    _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MinorVersion', 0);
-    _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'Flags', 15);
-    _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MinInputConnections', 1);
-    _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MaxInputConnections', 1);
-    _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MinOutputConnections', 1);
-    _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MaxOutputConnections', 1);
-    _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'MaxInstances', 0xFFFFFFFF);
-    _writeDword(HKEY_LOCAL_MACHINE, aeKey, 'NumAPOInterfaces', 1);
-    _writeString(HKEY_LOCAL_MACHINE, aeKey, 'APOInterface0', _apoInterface0);
-
-    const sysApoKey = r'SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioProcessingObjects\' + viperClsid;
-    _writeDword(HKEY_LOCAL_MACHINE, sysApoKey, 'Flags', 15);
-    await ensureProtectedAudioDGDisabled();
-
-    const clsidKey = r'SOFTWARE\Classes\CLSID\' + viperClsid;
-    _writeString(HKEY_LOCAL_MACHINE, clsidKey, '', 'ViPER4Windows MFX');
-    _writeString(HKEY_LOCAL_MACHINE, '$clsidKey\\InprocServer32', '', dllPath);
-    _writeString(HKEY_LOCAL_MACHINE, '$clsidKey\\InprocServer32', 'ThreadingModel', 'Both');
+    lastAudioRestartSucceeded = true;
+    if (!await _ensureApoMetadataRegistered()) {
+      return false;
+    }
 
     final endpoints = await listRenderEndpoints();
     var count = 0;
     for (final ep in endpoints) {
-      if (await registerOnEndpoint(ep.id, restartService: false)) {
+      if (await registerOnEndpoint(
+        ep.id,
+        restartService: false,
+        ensureMetadata: false,
+      )) {
         count++;
       }
     }
     if (count > 0) {
-      await restartAudioService();
+      lastAudioRestartSucceeded = await restartAudioService();
     }
     return count > 0;
   }
@@ -488,15 +739,20 @@ class ApoRegistrationService {
   Future<bool> registerOnEndpoint(
     String endpointId, {
     bool restartService = true,
+    bool ensureMetadata = true,
   }) async {
     _log.info('Registering endpoint: $endpointId');
+    lastAudioRestartSucceeded = true;
     try {
+      if (ensureMetadata && !await _ensureApoMetadataRegistered()) {
+        return false;
+      }
       final ok = await _nativeChannel.invokeMethod<bool>('registerEndpoint', {
         'endpointId': endpointId,
       });
       if (ok == true) {
         if (restartService) {
-          await restartAudioService();
+          lastAudioRestartSucceeded = await restartAudioService();
         }
         return true;
       }
@@ -509,12 +765,13 @@ class ApoRegistrationService {
 
   Future<bool> unregisterEndpoint(String endpointId) async {
     _log.info('Unregistering endpoint: $endpointId');
+    lastAudioRestartSucceeded = true;
     try {
       final ok = await _nativeChannel.invokeMethod<bool>('unregisterEndpoint', {
         'endpointId': endpointId,
       });
       if (ok == true) {
-        await restartAudioService();
+        lastAudioRestartSucceeded = await restartAudioService();
         return true;
       }
       return false;

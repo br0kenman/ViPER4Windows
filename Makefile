@@ -6,8 +6,8 @@ APO_PROJ  = ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj
 ISS_FILE  = Installer\ViPER4Windows.iss
 UI_DIR    = ViPER4Windows
 
-VERSION_NAME ?= 2.1.4
-VERSION_CODE ?= 261229
+VERSION_NAME ?= 2.1.5
+VERSION_CODE ?= 261230
 ARCH         ?= x64
 MSBUILD_PLAT  = $(if $(filter arm64 ARM64,$(ARCH)),ARM64,x64)
 

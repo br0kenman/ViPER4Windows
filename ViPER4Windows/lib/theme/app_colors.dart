@@ -66,10 +66,16 @@ abstract final class AppColors {
           ? Color.lerp(_theme.accent, Colors.white, 0.42)!
           : _theme.accent);
 
-  /// WCAG AA (>= 4.5:1) semantic text and status colors on dark console surfaces.
-  static Color get success => const Color(0xFF4ADE80);
-  static Color get warning => const Color(0xFFFBBF24);
-  static Color get danger => const Color(0xFFFF9999);
+  /// WCAG AA (>= 4.5:1) semantic text and status colors adapting to both
+  /// dark console and light/pastel surfaces.
+  static bool get _isLightSurface =>
+      _theme.cardBackground.computeLuminance() > 0.35;
+  static Color get success =>
+      _isLightSurface ? const Color(0xFF146C34) : const Color(0xFF4ADE80);
+  static Color get warning =>
+      _isLightSurface ? const Color(0xFF9A4307) : const Color(0xFFFBBF24);
+  static Color get danger =>
+      _isLightSurface ? const Color(0xFFB91C1C) : const Color(0xFFFF9999);
 
   /// Saturated LED meter bar colors (non-text indicators).
   static Color get meterGreen => const Color(0xFF22C55E);

@@ -1,4 +1,4 @@
-# ViPER4Windows v2.1.4 (Studio Console Edition)
+# ViPER4Windows v2.1.5 (Studio Console Edition)
 
 <p align="center">
   <strong>System-Wide 64-bit Windows Audio Processing Object (APO) & 64-bit Double-Precision Pro-Audio Mastering DSP Console</strong><br>
@@ -9,7 +9,7 @@
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64%20%2B%20ARM64-0078D4?style=flat-square&logo=windows">
   <img alt="DSP Engine" src="https://img.shields.io/badge/DSP-64--bit%20Float64%20C%2B%2B20%20SIMD-1E293B?style=flat-square&logo=cplusplus">
   <img alt="Desktop UI" src="https://img.shields.io/badge/GUI-Flutter%20Windows-02569B?style=flat-square&logo=flutter">
-  <img alt="Version" src="https://img.shields.io/badge/Release-v2.1.4%20(Build%20261229)-22C55E?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/Release-v2.1.5%20(Build%20261230)-22C55E?style=flat-square">
   <img alt="Hi-Res DAC" src="https://img.shields.io/badge/Hi--Res%20DAC-32--bit%20%2F%20768%20kHz-FF0000?style=flat-square">
 </p>
 
@@ -137,7 +137,16 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 
 ## Key Features
 
-### 0. Rate-Adaptive Hybrid Multi-Res FFT, Zero-Rebuild 60+ FPS Visualizers, 16-Theme Suite & 64-bit Float64 SIMD DSP (`v2.1.4`)
+### 0. Native Bluetooth A2DP Stereo Support, Windows 11 `IAudioSystemEffects2` & Clean MFX Registration (`v2.1.5`)
+- **Full Bluetooth A2DP Speaker & Headphone APO Support (`BthA2dp.sys` & Third-Party A2DP Drivers)**:
+  - **Root Cause Fixed (Bluetooth Idle Bug)**: Previous versions opened `FxProperties` with `KEY_SET_VALUE` only (without `KEY_QUERY_VALUE`), causing `RegQueryValueExW` to fail with `ERROR_ACCESS_DENIED` so `PKEY_MFX_ProcessingModes_Supported_For_Streaming` was never populated on Bluetooth A2DP endpoints (`BthA2dp.sys`, e.g., Sony SRS-XB43, WH-1000XM4/5, JBL, Bose, AirPods, Qudelix-5K). Endpoints appeared "Registered" in the UI while Windows `audiodg.exe` stayed 100% idle.
+  - **5 Standard Windows 10/11 Render Processing Modes (`ksmedia.h`)**: Populates `Default`, `Media`, `Movie`, `Communications`, and `Notification` (intentionally excluding `RAW` so explicit raw-bypass streams remain uncolored) on every registered endpoint, plus `PKEY_FX_Association` (`GUID_NULL`), `PKEY_ItemNameDisplay` (`ViPER4Windows`), and `PKEY_AudioEndpoint_Disable_SysFx = 0` (`ENDPOINT_SYSFX_ENABLED`).
+  - **TrustedInstaller Parent-Key ACL Fallback & Clean MFX-Only Registration**: Safely creates `FxProperties` on fresh Bluetooth endpoints whose parent `Render\{GUID}` key is TrustedInstaller-owned (fail-closed DACL merge preserving `LOCAL SERVICE` / `Users` ACEs), registers cleanly in MFX-only single (`,6`) or OEM-preserving `CompositeFX` (`,14`) mode without ever mixing `,6` and `,14` simultaneously, filters out `CLSID_NULL` placeholders, cleans legacy duplicate SFX/child-APO entries, and synchronizes all registry writes through a dedicated worker thread with clean shutdown teardown.
+  - **`IAudioSystemEffects2::GetEffectsList` & `APOInitSystemEffects3` (`ViPER4WindowsAPO.dll`)**: Upgrades `CViPER4WindowsMFX` to expose `IAudioSystemEffects2` reporting `AUDIO_EFFECT_TYPE_EQUALIZER` (`ksmedia.h`) with exact `APOInitSystemEffects3` / `v2` / `v1` size dispatch so Windows 10/11 endpoints without an OEM child APO (including inbox `BthA2dp.sys`) recognize and activate ViPER4Windows during discovery and streaming.
+  - **Driver Status Bluetooth Diagnostics & 1-Click `Repair`**: Flags endpoints registered by older versions that are missing streaming processing modes, have Windows Audio Enhancements turned OFF, or carry legacy duplicate/conflicting slots, tags `BLUETOOTH` Stereo vs `BT HANDS-FREE` call profiles distinctly, ensures APO COM metadata and `DisableProtectedAudioDG` on single-device clicks (fixing Portable builds & post-Windows-Update resets), and preserves OEM `CompositeFX` chains cleanly on uninstall.
+  - *Note on Bluetooth Codec Selection*: ViPER4Windows processes audio in user-mode WASAPI 32-bit float -> 64-bit double DSP directly above the active Bluetooth A2DP driver (works with both Windows inbox `BthA2dp.sys` and third-party WHQL-signed A2DP drivers such as Alternative A2DP Driver; ViPER4Windows does not replace Windows' Ring-0 kernel Bluetooth codec driver).
+
+### 1. Rate-Adaptive Hybrid Multi-Res FFT, Zero-Rebuild 60+ FPS Visualizers, 16-Theme Suite & 64-bit Float64 SIMD DSP (`v2.1.4`)
 - **Rate-Adaptive Hybrid Multi-Resolution FFT (`v2.1.4`)**: Fixes the 48 kHz vs 192 kHz visualizer latency gap automatically across all Windows sample rates (`44.1..768 kHz`) even when `65536` FFT is selected. Runs a 3-tier asymmetric Hann window (`75%` rising / `25%` falling, `0.00 dB` calibrated) at a steady `>= 60 Hz` hop with `>= 50%` overlap (`Long` 20–38 Hz sub-bass, `Mid` 55–220 Hz EDM kick, `Fast` ≥320 Hz vocals & transients), phase-locked `(L+R)` M/S computation, staggered Pre-FX evaluation, rate-normalized `stereoRing`-triggered waveforms, single atomic `statsWriteSeq` commit per APO callback, and **zero real-time heap allocations**.
 - **VSync-Paced Zero-Rebuild Rendering & EDM Ballistics (`v2.1.4`)**: Replaces drifting `16 ms` timers with VSync-locked `SchedulerBinding.scheduleFrameCallback` (`12.5 ms` pacing, zero idle/tray wakeups), single bulk-copy zero-boxing `Float32List.sublistView` IPC, 3-layer `RepaintBoundary` EQ Canvas (precompiled SOS stages, zero `setState` on hover/FFT), `132 dB/s` EDM transient spectrum release, shared sub-stepped `VuBallisticsSolver` (`Aggressive` / `Fast PPM` / `Classic VU`), `35 ms` Tonal Balance attack, and `RepaintSignal`-driven GPU spectrogram uploads.
 - **Broadcast Stereometer, Bounded Flat VU & Studio Polish (`v2.1.4`)**:
@@ -163,14 +172,14 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 - **Unified Modular Metering & Per-Visualizer Settings (`v2.1.3`)**: 1–7 simultaneous active meter modules (`Spectrogram`, `Waveform`, `Loudness` with **AES-17 `RMS +3: Fast/Slow`**, `Stereometer` with 5 Unipolar/Bipolar/Lissajous modes + noise-gated `Normalize` + `Guides`, `VU` `Style 1` Flat / `Style 2` Curved Arc + `LRmax`, `Oscilloscope`, `Spectrum` with `FFT`/`Color Bars`/`Both` + real `Tilt` + dynamic `Range`/`Center` + optional `Threshold`/`Thresh Follows Slope` + Target Curve `Offset`/`±Spread`), **14 scientific Color Maps** (zero commercial trademarks), draggable resize dividers, `< ▲ >` reorder/solo pills, interactive zero-`setState` hover crosshairs (`Waveform` `-dB`/`s`, `Spectrum` `dB | Hz | Note ± Cents`, `Spectrogram` `Hz | Note | s`), unified `VisualizerSettingsDrawer` synchronized across Studio, Compact Meter Dock (with upward auto-expand), and Studio Strip Dock, plus Win32 multi-monitor `Reposition ▾` (`Top` / `Bottom` / `Move To Display`).
 - **Studio Ergonomics & Backup (`v2.1.2`)**: Neutral `0.0 dB` gain formatting (no `+0.0 dB`), magnetic center detents & double-click/`0` reset, full keyboard-arrow stepping (`Arrow`, `Shift+Arrow`, `PageUp/PageDown`, `Home/End`) across sliders, knobs, and numeric input dialogs, Hi-Res `32K` FFT tooltip guidance, 100 ms preset-stepping BulkData debounce, non-intrusive missing IR/DDC warnings, **1-Click Full Studio Backup/Restore (`.zip`)**, and **Auto-Remember Profile per Audio Endpoint** (Headphone/Speaker mode + preset + DSP settings).
 
-### 1. Mastering Equalizer Suite (Zero-Latency / Natural 2× OS / Linear FIR)
+### 2. Mastering Equalizer Suite (Zero-Latency / Natural 2× OS / Linear FIR)
 - **3 Selectable Phase Engines**: Classic Minimum-Phase (`0 ms`), **Natural-Phase 2× Oversampled**, and **Linear-Phase 1024-tap Symmetric FIR**.
 - **Per-Band Mid/Side Routing**: Independent `Stereo | Mid | Side | Left | Right` per band with `M/S/L/R` node indicators.
 - **Variable Filter Slopes (`6 / 12 / 24 / 36 / 48 dB/oct`)**, **Baxandall Tilt Shelf**, **Per-Band Bypass (`Ctrl+Click`)**, **Master EQ Gain Scale (`-200%..+200%`)**, **Invert Curve**, and **Pink-Weighted EQ Auto-Gain**.
 - **Interactive Studio Canvas**: Live Pre/Post Dual FFT + Thermal Heatmap, **Alt+Drag Band Solo**, **Interactive Piano Roll (`C0..G10`)**, Spectrum Freeze, Smart Resonance Peak Finder, 10-Band Parameter Matrix view, and EqualizerAPO `.txt` Import/Export.
 - **Clean Single Power Toggle Rule**: Every DSP module and EQ sub-engine (`Parametric EQ`, `Dynamic EQ`, `Arbitrary FIR`) exposes exactly one clear `ToggleSwitch` + `ON`/`OFF` indicator.
 
-### 2. Dual-Workflow AutoEQ Studio (`Hangout.Audio` + `AutoEq.app`)
+### 3. Dual-Workflow AutoEQ Studio (`Hangout.Audio` + `AutoEq.app`)
 - **Hangout.Audio 4-Tool Suite**:
   - `EQ Tool` (Easy EQ + Flatten + Sub-Band Acoustic Guide), `IEM (5128)`, `IEM (711)`, and `Headphones (43AG-7)` with **46 built-in offline calibrated headphone/IEM profiles** and **33 Hangout/studio target curves**.
   - Bidirectional Hangout.Audio & Squig.link Share URL importer/exporter, DF-compensated plotting, preference tolerance envelope, and live 8,855+ online AutoEq GitHub database lookup.
@@ -180,11 +189,11 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
   - **22 Equalizer App Presets & Exporters**: EqualizerAPO Parametric & Graphic, Wavelet 127-band (`-0.2 dB` headroom), Peace, EasyEffects, 10-band & 31-band fixed-band Graphic EQ, Spotify 6-band, SoundSource (`LS`/`PK`/`HS`), Qudelix-5K, Poweramp, AUNBandEq (`fs=192 kHz`, Width in octaves), Rockbox (`.cfg`, 1-based `peak filter 1..8`), Voicemeeter (`.xml`, 6 cells across channels 1..8), Ears Chrome Extension (`.json`), Moondrop Free DSP, Neutron, USB Audio Player PRO, MiniDSP 2x4HD, **Custom Parametric Eq Builder** (add/remove `LS`/`PK`/`HS` slots & edit `Fc`/`Q`/`Gain` bounds), **Convolution Eq WAV** (`Minimum-Phase` / `Linear-Phase`, `32-bit Float` / `16-bit PCM`, `4096–32768 taps`), and ViPER-DDC (`.vdc`), plus a direct **Preamp Offset (`-12..+6 dB`)** control.
 - **One-Click Live Apply**: Send directly to **Parametric EQ** (with explicit `>10`-band truncation guard), **8192-tap ArbEQ**, **ViPER-DDC (`.vdc`)**, or **Convolver IR (`.wav` Min-Phase / Linear-Phase)**.
 
-### 3. DDCToolbox & Convolver IR Studio
+### 4. DDCToolbox & Convolver IR Studio
 - **DDCToolbox**: Unlimited cascaded biquads (13 filter types), live Magnitude / Phase / **Shpak Group Delay (ms)** plots, **40-step Undo/Redo**, **BW ↔ Q Calculator**, **Frequency Response CSV Export**, `Duplicate`, `Sort Hz`, **Shift Frequency (`Offset Hz` / `Scale ×`)**, **Dual-Rate (`44.1 kHz` + `48 kHz`) + Float32 APO Pole Stability Report**, `.vdc` / `.vdcprj` (with custom SOS preservation) / `ParametricEQ.txt` codec, and bounded IIR Curve Auto-Fitter.
 - **Convolver IR Studio**: Minimum-Phase (real-cepstrum Hilbert) & Linear-Phase WAV IR synthesizer (`44.1..192 kHz`, `2048..32768 taps`, 32-bit Float & 16-bit PCM), IR silence trimmer/normalizer/editor, Schroeder RT60 acoustic analyzer, and **4 bundled JDSP4Linux True-Stereo 4-Channel HRTF WAVs** (`CorredHRTF_Crossfeed.wav`, `CorredHRTF_Surround1.wav`, `CorredHRTF_Surround2.wav`, `CorredHRTF_Surround2_Wet64.wav`) with 4-channel ITD protection.
 
-### 4. Calibrated 6-Panel Studio Strip, Compact Meter Dock & 10,000-File Runtime Stability
+### 5. Calibrated 6-Panel Studio Strip, Compact Meter Dock & 10,000-File Runtime Stability
 - **Calibrated 6-Panel Pure-Black Studio Strip**:
   1. **dB-Domain Monochrome Spectrogram** (`-64..0 dBFS` + `+2.5 dB/oct` perceptual tilt, 256-entry LUT, zero per-cell allocations).
   2. **Mid + Side RGB Waveform** (exact `stereoL/R` + `(pL±pR)/2` peak floor with pink-weighted spectral RGB).
@@ -209,7 +218,7 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
   - **Continuous Virtualized Scrolling** (`ListView.builder` with fixed `itemExtent`, instant search, `Locate #N`, viewport-windowed metadata prefetching, and `0.0px` scroll stability on Next/Prev) across Preset Library, ViPER-DDC, Convolver, DDCToolbox, Convolver Studio, and Liveprog.
   - True **zero-wakeup tray & `--autostart` sleep** (cancels VSync stats frame callbacks & APO FFT heartbeat when hidden/minimized), zero-copy `Float32List.sublistView` telemetry snapshots, and full offstage `TickerMode` unsubscription across all pages.
 
-### 5. Hybrid ViPER + JamesDSP Mastering Pipeline
+### 6. Hybrid ViPER + JamesDSP Mastering Pipeline
 - 4× True-Peak ISP Limiter + Shaped Dither, True ITU-R BS.1770-4 LUFS Loudness-Matched A/B (`HOLD DRY`), ISO 226 Equal-Loudness Contour, EqualizerAPO / Horizontal 8-Stage Signal-Chain Router, LR4 Bass Mono, 11-Mode Control Room Monitor Strip, Reference Signal Generator, DynamicEQ (8-band), ArbEQ, Convolver, ViPER-DDC, BS2B Crossfeed, Liveprog EEL2 IDE (`EEL_VM` `e914b46` SVF/IIRSOS/SineS/LatticeBurgLPC + SEH containment + file-I/O sandbox + **47 bundled scripts**), ViPER Bass/Clarity, VSE, VHE, Freeverb, FET Compressor, 5-Band MBC, AGC, Quadric Tube Simulator (`12AX7`/`12AU7`/`6N1P`), AnalogX, Cure+, Speaker Opt, and Preset Library with `createdAt`/`updatedAt` timestamps.
 
 ---
@@ -219,7 +228,7 @@ All 44 upstream `.eel` scripts bundled from **JDSP4Linux / JamesDSP** retain the
 ### Option A: Windows Installer (Recommended)
 1. Download **`ViPER4Windows_Setup_x64.exe`** (for Intel/AMD 64-bit PCs — automatically dispatches AVX-512 / AVX2+FMA / SSE2) or **`ViPER4Windows_Setup_ARM64.exe`** (for Windows 11 on ARM64 devices) from Releases.
 2. Run as **Administrator**: the installer cleanly stops `Audiosrv`, waits for `audiodg.exe` exit, installs `ViPER4WindowsAPO.dll`, registers the COM MFX APO, and restarts `Audiosrv`.
-3. Launch **ViPER4Windows**, open **Driver Status**, and register your playback endpoints (Headphones / Speakers).
+3. Launch **ViPER4Windows**, open **Driver Status**, and register your playback endpoints (Wired Headphones / Speakers or **Bluetooth Stereo** endpoints — avoid registering Hands-Free AG Audio call profiles for music). If upgrading from `v2.1.4` or earlier, click **Repair** on any flagged endpoint.
 
 ### Option B: Portable ZIP
 1. Extract **`ViPER4Windows_Portable_x64.zip`** (or **`ViPER4Windows_Portable_ARM64.zip`** on Windows on ARM) to any folder.
@@ -243,10 +252,10 @@ $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
   -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
 & $msbuild "ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj" `
   /p:Configuration=Release /p:Platform=x64 `
-  /p:ViperVersionCode=261229 /p:ViperVersionName=2.1.4 /m /v:minimal
+  /p:ViperVersionCode=261230 /p:ViperVersionName=2.1.5 /m /v:minimal
 # For native Windows on ARM64 APO DLL, use /p:Platform=ARM64 and /DMyArch=arm64 below.
 
-# 2. Analyze, Test (272+ unit & widget tests) & Build Flutter Windows Desktop Release
+# 2. Analyze, Test (288+ unit & widget tests) & Build Flutter Windows Desktop Release
 Set-Location ViPER4Windows
 flutter pub get
 flutter analyze
@@ -255,7 +264,7 @@ flutter build windows --release
 Set-Location ..
 
 # 3. Compile Windows Installer (.exe)
-& "$env:LOCALAPPDATA\Programs\Inno\ISCC.exe" /DMyArch=x64 /DMyAppVersion=2.1.4 "Installer\ViPER4Windows.iss"
+& "$env:LOCALAPPDATA\Programs\Inno\ISCC.exe" /DMyArch=x64 /DMyAppVersion=2.1.5 "Installer\ViPER4Windows.iss"
 # Output: build\installer\ViPER4Windows_Setup_x64.exe
 ```
 

@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 env:
-  VERSION_NAME: "2.1.4"
-  VERSION_CODE: "261229"
+  VERSION_NAME: "2.1.5"
+  VERSION_CODE: "261230"
 
 jobs:
   build:

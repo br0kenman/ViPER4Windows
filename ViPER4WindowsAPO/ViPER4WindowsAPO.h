@@ -5,6 +5,10 @@
 #include <atlcom.h>
 #include <atomic>
 #include <audioenginebaseapo.h>
+#if __has_include(<audioengineextensionapo.h>)
+#include <audioengineextensionapo.h>
+#define VIPER_HAS_APO_INIT_SYSTEM_EFFECTS3 1
+#endif
 #include <memory>
 #include <mmdeviceapi.h>
 #include <mutex>
@@ -35,7 +39,7 @@ class __declspec(uuid("B5A2C3D4-E6F7-4A8B-9C0D-1E2F3A4B5C6D")) CViPER4WindowsMFX
     : public CComObjectRootEx<CComMultiThreadModel>,
       public CComCoClass<CViPER4WindowsMFX, &CLSID_ViPER4WindowsMFX>,
       public CBaseAudioProcessingObject,
-      public IAudioSystemEffects {
+      public IAudioSystemEffects2 {
 public:
     CViPER4WindowsMFX();
     ~CViPER4WindowsMFX();
@@ -43,6 +47,11 @@ public:
     DECLARE_POLY_AGGREGATABLE(CViPER4WindowsMFX)
 
     static HRESULT WINAPI ChildQueryInterface(void *pv, REFIID riid, LPVOID *ppv, DWORD_PTR dw) {
+#ifdef __IAudioSystemEffects3_INTERFACE_DEFINED__
+        if (IsEqualIID(riid, __uuidof(IAudioSystemEffects3))) {
+            return E_NOINTERFACE;
+        }
+#endif
         CViPER4WindowsMFX *pThis = static_cast<CViPER4WindowsMFX *>(pv);
         if (pThis->mChildAPO) {
             return pThis->mChildAPO->QueryInterface(riid, ppv);
@@ -51,6 +60,7 @@ public:
     }
 
     BEGIN_COM_MAP(CViPER4WindowsMFX)
+    COM_INTERFACE_ENTRY(IAudioSystemEffects2)
     COM_INTERFACE_ENTRY(IAudioSystemEffects)
     COM_INTERFACE_ENTRY(IAudioProcessingObjectRT)
     COM_INTERFACE_ENTRY(IAudioProcessingObject)
@@ -62,6 +72,13 @@ public:
     DECLARE_NO_REGISTRY()
 
     HRESULT FinalConstruct();
+
+    // IAudioSystemEffects2
+    STDMETHOD(GetEffectsList)(
+        _Outptr_result_buffer_maybenull_(*pcEffects) LPGUID *ppEffectsIds,
+        _Out_ UINT *pcEffects,
+        _In_ HANDLE Event
+    );
 
     // IAudioProcessingObject
     STDMETHOD(Reset)();

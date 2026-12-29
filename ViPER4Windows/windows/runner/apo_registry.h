@@ -8,4 +8,8 @@
 // ownership and rewriting the DACL when keys are TrustedInstaller-owned.
 void RegisterApoRegistryChannel(flutter::BinaryMessenger* messenger);
 
+// Drains any in-flight registry worker tasks cleanly and clears the channel
+// handler before Flutter engine / process teardown.
+void ShutdownApoRegistryChannel();
+
 #endif  // RUNNER_APO_REGISTRY_H_

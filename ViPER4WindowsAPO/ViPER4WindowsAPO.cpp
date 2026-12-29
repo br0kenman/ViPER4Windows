@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <ksmedia.h>
 #if defined(_M_ARM64) || defined(_M_ARM64EC)
 #include <arm64intr.h>
 #include <intrin.h>
@@ -99,10 +100,10 @@ void ApoDspLogSink(const char *level, const char *msg) {
 } // namespace
 
 #ifndef VERSION_NAME
-#define VERSION_NAME "2.1.4"
+#define VERSION_NAME "2.1.5"
 #endif
 #ifndef VERSION_CODE
-#define VERSION_CODE 261229
+#define VERSION_CODE 261230
 #endif
 
 #define VIPER_STRINGIFY2(x) #x
@@ -303,7 +304,96 @@ STDMETHODIMP CViPER4WindowsMFX::GetLatency(HNSTIME *pTime) {
     return S_OK;
 }
 
+STDMETHODIMP CViPER4WindowsMFX::GetEffectsList(
+    LPGUID *ppEffectsIds,
+    UINT *pcEffects,
+    HANDLE Event
+) {
+    if (!ppEffectsIds || !pcEffects) return E_POINTER;
+    *ppEffectsIds = nullptr;
+    *pcEffects = 0;
+
+    // Report standard Windows Equalizer effect type (ksmedia.h) so Windows 10/11
+    // Audio Engine and Bluetooth A2DP endpoints without an OEM child APO recognize
+    // ViPER4Windows as an active system effect during discovery and streaming.
+    const GUID kViperEffectType = AUDIO_EFFECT_TYPE_EQUALIZER;
+
+    if (mChildAPO) {
+        IAudioSystemEffects2 *pChildFx2 = nullptr;
+        if (SUCCEEDED(mChildAPO->QueryInterface(
+                __uuidof(IAudioSystemEffects2), reinterpret_cast<void **>(&pChildFx2)
+            ))
+            && pChildFx2) {
+            LPGUID childList = nullptr;
+            UINT childCount = 0;
+            HRESULT hrChild = pChildFx2->GetEffectsList(&childList, &childCount, Event);
+            pChildFx2->Release();
+            if (SUCCEEDED(hrChild) && childList && childCount > 0) {
+                if (childCount >= 64u) {
+                    *ppEffectsIds = childList;
+                    *pcEffects = childCount;
+                    return S_OK;
+                }
+                bool alreadyListed = false;
+                for (UINT i = 0; i < childCount; ++i) {
+                    if (IsEqualGUID(childList[i], kViperEffectType)) {
+                        alreadyListed = true;
+                        break;
+                    }
+                }
+                if (alreadyListed) {
+                    *ppEffectsIds = childList;
+                    *pcEffects = childCount;
+                    return S_OK;
+                }
+                auto *merged = static_cast<LPGUID>(
+                    CoTaskMemAlloc(static_cast<size_t>(childCount + 1u) * sizeof(GUID))
+                );
+                if (merged) {
+                    memcpy(merged, childList, static_cast<size_t>(childCount) * sizeof(GUID));
+                    merged[childCount] = kViperEffectType;
+                    CoTaskMemFree(childList);
+                    *ppEffectsIds = merged;
+                    *pcEffects = childCount + 1u;
+                    return S_OK;
+                }
+                *ppEffectsIds = childList;
+                *pcEffects = childCount;
+                return S_OK;
+            }
+            if (childList) {
+                CoTaskMemFree(childList);
+            }
+        }
+    }
+
+    auto *effects = static_cast<LPGUID>(CoTaskMemAlloc(sizeof(GUID)));
+    if (!effects) return E_OUTOFMEMORY;
+    effects[0] = kViperEffectType;
+    *ppEffectsIds = effects;
+    *pcEffects = 1;
+    return S_OK;
+}
+
 STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
+    static_assert(
+        offsetof(APOInitSystemEffects, APOInit) == 0
+            && offsetof(APOInitSystemEffects2, APOInit) == 0,
+        "APOInitBaseStruct must reside at offset 0"
+    );
+    static_assert(
+        offsetof(APOInitSystemEffects, pAPOEndpointProperties)
+            == offsetof(APOInitSystemEffects2, pAPOEndpointProperties),
+        "pAPOEndpointProperties offset mismatch between APOInitSystemEffects and v2"
+    );
+#ifdef VIPER_HAS_APO_INIT_SYSTEM_EFFECTS3
+    static_assert(
+        offsetof(APOInitSystemEffects3, APOInit) == 0
+            && offsetof(APOInitSystemEffects3, pAPOEndpointProperties)
+                == offsetof(APOInitSystemEffects, pAPOEndpointProperties),
+        "APOInitSystemEffects3 layout mismatch"
+    );
+#endif
 #ifdef _DEBUG
     ViPERLog("[ViPER] Initialize called (this=%p), cbDataSize=%u\n", this, cbDataSize);
     ViPERLog(
@@ -328,30 +418,36 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
         return E_POINTER;
     }
 
-    if (cbDataSize >= sizeof(APOInitSystemEffects2)) {
-        APOInitSystemEffects2 *pSysFx2 =
-            reinterpret_cast<APOInitSystemEffects2 *>(pbyData);
+    IPropertyStore *pEndpointProps = nullptr;
+    if (cbDataSize >= sizeof(APOInitBaseStruct)) {
+        auto *pBase = reinterpret_cast<APOInitBaseStruct *>(pbyData);
+        if (pBase->cbSize != cbDataSize) {
+            ViPERLog(
+                "[ViPER] Initialize: cbSize mismatch (header=%u arg=%u)\n",
+                pBase->cbSize,
+                cbDataSize
+            );
+            return E_INVALIDARG;
+        }
         HRESULT hr = CBaseAudioProcessingObject::Initialize(
-            sizeof(APOInitBaseStruct), reinterpret_cast<BYTE *>(&pSysFx2->APOInit)
+            sizeof(APOInitBaseStruct), reinterpret_cast<BYTE *>(pBase)
         );
         if (FAILED(hr)) {
             ViPERLog("[ViPER] Initialize: base init FAILED hr=0x%08X\n", hr);
             return hr;
         }
-    } else if (cbDataSize >= sizeof(APOInitSystemEffects)) {
-        APOInitSystemEffects *pSysFx = reinterpret_cast<APOInitSystemEffects *>(pbyData);
-        HRESULT hr = CBaseAudioProcessingObject::Initialize(
-            sizeof(APOInitBaseStruct), reinterpret_cast<BYTE *>(&pSysFx->APOInit)
-        );
-        if (FAILED(hr)) {
-            ViPERLog("[ViPER] Initialize: base init FAILED hr=0x%08X\n", hr);
-            return hr;
-        }
-    } else if (cbDataSize >= sizeof(APOInitBaseStruct)) {
-        HRESULT hr = CBaseAudioProcessingObject::Initialize(cbDataSize, pbyData);
-        if (FAILED(hr)) {
-            ViPERLog("[ViPER] Initialize: base init FAILED hr=0x%08X\n", hr);
-            return hr;
+#ifdef VIPER_HAS_APO_INIT_SYSTEM_EFFECTS3
+        if (cbDataSize == sizeof(APOInitSystemEffects3)) {
+            pEndpointProps =
+                reinterpret_cast<APOInitSystemEffects3 *>(pbyData)->pAPOEndpointProperties;
+        } else
+#endif
+        if (cbDataSize == sizeof(APOInitSystemEffects2)) {
+            pEndpointProps =
+                reinterpret_cast<APOInitSystemEffects2 *>(pbyData)->pAPOEndpointProperties;
+        } else if (cbDataSize >= sizeof(APOInitSystemEffects)) {
+            pEndpointProps =
+                reinterpret_cast<APOInitSystemEffects *>(pbyData)->pAPOEndpointProperties;
         }
     } else {
         ViPERLog(
@@ -367,48 +463,24 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
     ResetChild();
     mEndpointId[0] = L'\0';
 
-    if (cbDataSize >= sizeof(APOInitSystemEffects2)) {
-        auto *pSysFx2 = reinterpret_cast<APOInitSystemEffects2 *>(pbyData);
-        if (pSysFx2->pAPOEndpointProperties) {
-            PROPVARIANT var;
-            PropVariantInit(&var);
-            PROPERTYKEY pkGuid = {
-                {0x1da5d803,
-                 0xd492,
-                 0x4edd,
-                 {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}},
-                4
-            };
-            if (SUCCEEDED(pSysFx2->pAPOEndpointProperties->GetValue(pkGuid, &var))
-                && var.vt == VT_LPWSTR && var.pwszVal) {
-                wcsncpy_s(mEndpointId, var.pwszVal, _TRUNCATE);
+    if (pEndpointProps) {
+        PROPVARIANT var;
+        PropVariantInit(&var);
+        PROPERTYKEY pkGuid = {
+            {0x1da5d803,
+             0xd492,
+             0x4edd,
+             {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}},
+            4
+        };
+        if (SUCCEEDED(pEndpointProps->GetValue(pkGuid, &var))
+            && var.vt == VT_LPWSTR && var.pwszVal) {
+            wcsncpy_s(mEndpointId, var.pwszVal, _TRUNCATE);
 #ifdef _DEBUG
-                ViPERLog("[ViPER] Endpoint ID: %ls\n", mEndpointId);
+            ViPERLog("[ViPER] Endpoint ID: %ls\n", mEndpointId);
 #endif
-            }
-            PropVariantClear(&var);
         }
-    } else if (cbDataSize >= sizeof(APOInitSystemEffects)) {
-        auto *pSysFx = reinterpret_cast<APOInitSystemEffects *>(pbyData);
-        if (pSysFx->pAPOEndpointProperties) {
-            PROPVARIANT var;
-            PropVariantInit(&var);
-            PROPERTYKEY pkGuid = {
-                {0x1da5d803,
-                 0xd492,
-                 0x4edd,
-                 {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}},
-                4
-            };
-            if (SUCCEEDED(pSysFx->pAPOEndpointProperties->GetValue(pkGuid, &var))
-                && var.vt == VT_LPWSTR && var.pwszVal) {
-                wcsncpy_s(mEndpointId, var.pwszVal, _TRUNCATE);
-#ifdef _DEBUG
-                ViPERLog("[ViPER] Endpoint ID: %ls\n", mEndpointId);
-#endif
-            }
-            PropVariantClear(&var);
-        }
+        PropVariantClear(&var);
     }
 
     HKEY hKey = nullptr;
@@ -433,6 +505,8 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
     LONG res =
         RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ViPER4Windows", 0, KEY_READ, &hKey);
     if (res == ERROR_SUCCESS) {
+        // Strictly scope legacy child-APO chaining to the matching endpoint ID so
+        // a wired OEM APO is never injected onto an unrelated Bluetooth A2DP endpoint.
         if (mEndpointId[0] != L'\0') {
             wchar_t keyName[128];
             swprintf_s(keyName, L"OrigCompMFX_%ls", mEndpointId);
@@ -441,12 +515,6 @@ STDMETHODIMP CViPER4WindowsMFX::Initialize(UINT32 cbDataSize, BYTE *pbyData) {
                 swprintf_s(keyName, L"OrigSFX_%ls", mEndpointId);
                 foundChildClsid = queryChildClsid(keyName);
             }
-        }
-        if (!foundChildClsid) {
-            foundChildClsid = queryChildClsid(L"OriginalCompMFX");
-        }
-        if (!foundChildClsid) {
-            foundChildClsid = queryChildClsid(L"OriginalSFX");
         }
         RegCloseKey(hKey);
     }
